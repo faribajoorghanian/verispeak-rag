@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+pretrained_models/
+data/raw_audio/*.wav
+data/enrollment/*.wav
+*.ckpt
+*.pt
+*.bin
+.ipynb_checkpoints/
