@@ -6,7 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 - Initial repository structure and Git configuration.
-- .gitignore configured to exclude environments and models.
+- `.gitignore` configured to exclude environments and models.
+- Python environment dependencies saved to `requirements.txt`.
+- Project OOP skeleton (src, data, scripts directories and files).
 
 ### Changed
 
