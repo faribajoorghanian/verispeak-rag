@@ -20,6 +20,14 @@ All notable changes to this project will be documented in this file.
 - Implemented `ingest.py` for document loading, chunking, and vectorization using `langchain-community`.
 - Created `query.py` to establish the core RAG pipeline connecting ChromaDB context with the Groq LLM.
 
+### Added 6/22/2026
+- Migrated pipeline orchestration to a stateful agentic workflow using LangGraph.
+- Implemented `VeriSpeakState` and conditional edge routing in `src/agent/workflow.py`.
+- Integrated `edge-tts` for high-quality, lightweight Persian Text-to-Speech (TTS) without heavy local GPU overhead.
+- Created `tts_backend.py` to handle asynchronous audio synthesis using the 'fa-IR-DilaraNeural' voice.
+- Completed the End-to-End (E2E) Speech-to-Speech loop: Voice Authentication -> ASR -> RAG Retrieval -> LLM Generation -> Voice Output.
+- Handled and documented network/VPN constraints for external API integrations (e.g., Groq 403 Forbidden resolution).
+
 ### Changed
 
 ### Fixed
