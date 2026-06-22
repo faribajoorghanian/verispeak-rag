@@ -37,7 +37,9 @@ All notable changes to this project will be documented in this file.
 - Fixed `asyncio` event loop conflicts between FastAPI and edge-tts.
 - Built a Gradio frontend (`src/ui/app.py`) for live microphone testing and E2E system demonstration.
 - Configured proxy bypass for seamless localhost API communication.
+### Added 6/22/2026 (Deployment & Containerization)
+- Standardized `requirements.txt` to include only top-level dependencies for cross-platform compatibility.
+- Created `Dockerfile` to containerize the FastAPI backend and Gradio frontend, ensuring environment reproducibility.
+- Resolved FastAPI/TTS event loop conflicts by switching to synchronous processing for audio endpoints.
+- Fixed UI microphone access issues by bypassing local proxy settings.
 
-### Changed
-
-### Fixed
