@@ -32,6 +32,11 @@ All notable changes to this project will be documented in this file.
 - Refactored `VoiceFrontend` to utilize `onnxruntime` for inference, dropping authentication latency to ~0.34 seconds.
 - Resolved `huggingface_hub` dependency loop and API rate-limit errors by routing `EncoderClassifier` to load strictly from local offline weights.
 - Validated the fully offline, low-latency execution of the E2E LangGraph pipeline.
+### Added 6/22/2026 (API & User Interface)
+- Implemented FastAPI backend (`src/api/server.py`) to expose the inference pipeline as a REST service.
+- Fixed `asyncio` event loop conflicts between FastAPI and edge-tts.
+- Built a Gradio frontend (`src/ui/app.py`) for live microphone testing and E2E system demonstration.
+- Configured proxy bypass for seamless localhost API communication.
 
 ### Changed
 
