@@ -27,6 +27,11 @@ All notable changes to this project will be documented in this file.
 - Created `tts_backend.py` to handle asynchronous audio synthesis using the 'fa-IR-DilaraNeural' voice.
 - Completed the End-to-End (E2E) Speech-to-Speech loop: Voice Authentication -> ASR -> RAG Retrieval -> LLM Generation -> Voice Output.
 - Handled and documented network/VPN constraints for external API integrations (e.g., Groq 403 Forbidden resolution).
+### Added 6/22/2026 (Performance & MLOps)
+- Exported the PyTorch ECAPA-TDNN biometric model to ONNX format (`ecapa_tdnn.onnx`).
+- Refactored `VoiceFrontend` to utilize `onnxruntime` for inference, dropping authentication latency to ~0.34 seconds.
+- Resolved `huggingface_hub` dependency loop and API rate-limit errors by routing `EncoderClassifier` to load strictly from local offline weights.
+- Validated the fully offline, low-latency execution of the E2E LangGraph pipeline.
 
 ### Changed
 

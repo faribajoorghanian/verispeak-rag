@@ -1,62 +1,70 @@
-import os
+import time
 import logging
-import torch  
-
-from src.speaker_verification.ecapa_verifier import SpeakerVerifier
-from src.asr.whisper_asr import WhisperASR
+import torch
+import torchaudio
+import numpy as np
+import onnxruntime as ort
+from faster_whisper import WhisperModel
+from speechbrain.pretrained import EncoderClassifier
 
 logging.basicConfig(level=logging.INFO)
 
 class VoiceFrontend:
-    def __init__(self, enrollment_audio: str, verification_threshold: float = 0.25):
+    def __init__(self, enrollment_audio="data/enrollment/my_voice.wav"):
+        self.asr_model = WhisperModel("small", device="cpu", compute_type="int8")
+        
+        self.classifier = EncoderClassifier.from_hparams(
+            source="pretrained_models/spkrec-ecapa-voxceleb",
+            savedir="pretrained_models/spkrec-ecapa-voxceleb"
+        )
+        
+        self.onnx_path = "pretrained_models/spkrec-ecapa-voxceleb/ecapa_tdnn.onnx"
+        self.ort_session = ort.InferenceSession(self.onnx_path)
+        
         self.enrollment_audio = enrollment_audio
-        self.threshold = verification_threshold
-        
-        self.verifier = SpeakerVerifier()
-        self.asr = WhisperASR()
+        self.reference_embedding = self._get_embedding_onnx(self.enrollment_audio)
 
-    def process_audio(self, test_audio: str) -> dict:
-        score, is_same = self.verifier.verify(self.enrollment_audio, test_audio)
-        
-        if score < self.threshold:
-            return {
-                "status": "rejected",
-                "score": score,
-                "transcript": None,
-                "message": "Speaker verification failed. Unauthorized user."
-            }
+    def _get_embedding_onnx(self, audio_path: str) -> torch.Tensor:
+        signal, fs = torchaudio.load(audio_path)
+        if fs != 16000:
+            resampler = torchaudio.transforms.Resample(orig_freq=fs, new_freq=16000)
+            signal = resampler(signal)
             
-        transcript = self.asr.transcribe(test_audio)
-        return {
-            "status": "accepted",
-            "score": score,
-            "transcript": transcript,
-            "message": "Speaker verified successfully."
-        }
+        with torch.no_grad():
+            feats = self.classifier.mods.compute_features(signal)
+            feats = self.classifier.mods.mean_var_norm(feats, torch.tensor([1.0]))
+            
+        ort_inputs = {'features': feats.numpy()}
+        ort_outs = self.ort_session.run(None, ort_inputs)
+        
+        return torch.tensor(ort_outs[0]).squeeze()
 
-if __name__ == "__main__":
-    print("\n⏳ Initializing VeriSpeak Voice Frontend...")
-    
-    ENROLLMENT_FILE = "data/enrollment/my_voice.wav"
-    TEST_FILE = "data/raw_audio/test.wav"
-    
-    if not os.path.exists(ENROLLMENT_FILE):
-        import shutil
-        os.makedirs(os.path.dirname(ENROLLMENT_FILE), exist_ok=True)
-        shutil.copy(TEST_FILE, ENROLLMENT_FILE)
+    def verify_user(self, test_audio: str) -> bool:
+        start_time = time.time()
         
-    try:
-        frontend = VoiceFrontend(enrollment_audio=ENROLLMENT_FILE)
-        print(f"\n✅ Processing test audio: {TEST_FILE}")
+        test_embedding = self._get_embedding_onnx(test_audio)
         
-        result = frontend.process_audio(TEST_FILE)
+        similarity = torch.nn.functional.cosine_similarity(
+            self.reference_embedding.unsqueeze(0), 
+            test_embedding.unsqueeze(0)
+        )
         
-        print("\n" + "="*50)
-        print(f"Status:  {result['status'].upper()}")
-        print(f"Score:   {result['score']:.2f}")
-        if result['transcript']:
-            print(f"Text:    {result['transcript']}")
-        print("="*50 + "\n")
+        latency = time.time() - start_time
+        score = similarity.item()
         
-    except Exception as e:
-        print("\n❌ Pipeline Error:", e)
+        logging.info(f"ONNX Auth Latency: {latency:.4f}s | Match Score: {score:.3f}")
+        
+        return score > 0.25
+
+    def transcribe(self, audio_path: str) -> str:
+        segments, _ = self.asr_model.transcribe(audio_path, language="fa")
+        return " ".join([segment.text for segment in segments])
+
+    def process_audio(self, audio_path: str) -> dict:
+        is_authorized = self.verify_user(audio_path)
+        
+        if not is_authorized:
+            return {"status": "rejected", "transcript": None}
+            
+        transcript = self.transcribe(audio_path)
+        return {"status": "accepted", "transcript": transcript}
