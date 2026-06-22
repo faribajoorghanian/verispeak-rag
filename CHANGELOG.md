@@ -40,6 +40,6 @@ All notable changes to this project will be documented in this file.
 ### Added 6/22/2026 (Deployment & Containerization)
 - Standardized `requirements.txt` to include only top-level dependencies for cross-platform compatibility.
 - Created `Dockerfile` to containerize the FastAPI backend and Gradio frontend, ensuring environment reproducibility.
+- Implemented GitHub Actions CI pipeline (`.github/workflows/ci.yml`) for automated build testing on every push.
 - Resolved FastAPI/TTS event loop conflicts by switching to synchronous processing for audio endpoints.
-- Fixed UI microphone access issues by bypassing local proxy settings.
 
