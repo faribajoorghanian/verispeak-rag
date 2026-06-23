@@ -116,3 +116,35 @@ class GraphMemoryService:
                 LIMIT $top_k
             """, chunk_ids=chunk_ids, min_weight=min_weight, top_k=top_k)
             return [record["chunk_id"] async for record in result]
+        
+    async def get_speaker_analytics(self, speaker_id: str) -> dict:
+        query = """
+        MATCH (sp:Speaker {speaker_id: $speaker_id})
+        OPTIONAL MATCH (sp)-[:HAD_SESSION]->(s:Session)
+        OPTIONAL MATCH (s)-[:CONTAINS]->(q:Query)
+        OPTIONAL MATCH (q)-[:RETRIEVED]->(d:Document)
+        
+        WITH sp, count(DISTINCT s) as total_sessions, count(DISTINCT q) as total_queries, d
+        WITH sp, total_sessions, total_queries, d, count(d) as doc_retrieval_count
+        ORDER BY doc_retrieval_count DESC
+        
+        WITH sp, total_sessions, total_queries, collect({doc_id: d.chunk_id, count: doc_retrieval_count}) AS raw_docs
+        
+        RETURN {
+            speaker_id: sp.speaker_id,
+            total_sessions: total_sessions,
+            total_queries_asked: total_queries,
+            top_retrieved_documents: [doc IN raw_docs WHERE doc.doc_id IS NOT NULL][0..5]
+        } AS analytics
+        """
+        async with self._driver.session() as session:
+            result = await session.run(query, speaker_id=speaker_id)
+            record = await result.single()
+            if record and record["analytics"]:
+                return record["analytics"]
+            return {
+                "speaker_id": speaker_id,
+                "total_sessions": 0,
+                "total_queries_asked": 0,
+                "top_retrieved_documents": []
+            }

@@ -48,7 +48,9 @@ All notable changes to this project will be documented in this file.
 - Updated `VeriSpeakState` to track `speaker_id`, `session_id`, and `query_id` across the LangGraph workflow.
 - Refactored `src/api/server.py` to route requests asynchronously through `workflow.ainvoke()`, resolving the FastAPI architectural bypass.
 - Implemented a 3-step Graph RAG node (Read context -> Search VectorDB -> Write relations) using `MERGE` and `CREATE` Cypher queries.
+- Developed `GET /analytics/speaker/{speaker_id}` API endpoint to expose dynamically aggregated graph data (session counts, query volume, and top retrieved documents) for frontend integration.
 ### Fixed 6/23/2026
 - Fixed a major logical bug in LangChain document parsing where string responses were iterated character-by-character, causing exponential node creation in Neo4j.
 - Implemented MD5 hashing for reliable Document Node ID generation (`retrieved_chunk_ids`) to ensure robust `CO_RETRIEVED` edge formation.
 - Resolved `asyncio.run()` event loop conflict between FastAPI and LangGraph by fully migrating the workflow execution to asynchronous endpoints.
+- Refactored Cypher queries in `GraphMemoryService` using `coalesce()` to robustly handle varying property names (`id`, `speaker_id`, `chunk_id`) and prevent null aggregations during analytics retrieval.

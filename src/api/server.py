@@ -6,7 +6,7 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from src.agent.workflow import build_graph
+from src.agent.workflow import build_graph, graph_service
 
 logging.basicConfig(level=logging.INFO)
 
@@ -24,6 +24,16 @@ class ProcessResponse(BaseModel):
     ai_response: str | None = None
     audio_url: str | None = None
     query_id: str | None = None
+
+class TopDocumentInfo(BaseModel):
+    doc_id: str | None = None
+    count: int
+
+class SpeakerAnalyticsResponse(BaseModel):
+    speaker_id: str
+    total_sessions: int
+    total_queries_asked: int
+    top_retrieved_documents: list[TopDocumentInfo]
 
 @app.post("/ask", response_model=ProcessResponse)
 async def process_voice_query(
@@ -76,6 +86,15 @@ async def process_voice_query(
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
+
+@app.get("/analytics/speaker/{speaker_id}", response_model=SpeakerAnalyticsResponse)
+async def get_speaker_analytics(speaker_id: str):
+    try:
+        analytics = await graph_service.get_speaker_analytics(speaker_id)
+        return analytics
+    except Exception as e:
+        logging.error(f"Analytics API Error: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to fetch speaker analytics")
 
 @app.get("/audio/{filename}")
 def get_audio(filename: str):
