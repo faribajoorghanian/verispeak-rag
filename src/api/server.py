@@ -1,55 +1,72 @@
-import logging
 import os
-from fastapi import FastAPI, UploadFile, File, HTTPException
+import shutil
+import uuid
+import logging
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-import shutil
 
-from src.pipeline.voice_frontend import VoiceFrontend
-from src.rag.query import query_rag_system
-from src.pipeline.tts_backend import TTSBackend
+from src.agent.workflow import build_graph
 
 logging.basicConfig(level=logging.INFO)
 
-app = FastAPI(title="VeriSpeak RAG API")
-
-frontend = VoiceFrontend()
-tts = TTSBackend(voice="fa-IR-DilaraNeural")
+workflow_app = build_graph()
 
 TEMP_AUDIO_DIR = "data/temp_requests"
+ENROLLMENT_AUDIO = "data/enrollment/my_voice.wav"
 os.makedirs(TEMP_AUDIO_DIR, exist_ok=True)
+
+app = FastAPI(title="VeriSpeak RAG API")
 
 class ProcessResponse(BaseModel):
     status: str
     transcript: str | None = None
     ai_response: str | None = None
     audio_url: str | None = None
+    query_id: str | None = None
 
 @app.post("/ask", response_model=ProcessResponse)
-def process_voice_query(audio_file: UploadFile = File(...)):
+async def process_voice_query(
+    audio_file: UploadFile = File(...),
+    session_id: str = Form(default_factory=lambda: str(uuid.uuid4())),
+    speaker_id: str = Form(default="user_001"),
+    prior_query_id: str | None = Form(default=None)
+):
     temp_path = os.path.join(TEMP_AUDIO_DIR, f"temp_{audio_file.filename}")
     
     try:
         with open(temp_path, "wb") as buffer:
             shutil.copyfileobj(audio_file.file, buffer)
             
-        result = frontend.process_audio(temp_path)
+        initial_state = {
+            "audio_path": temp_path,
+            "enrollment_audio": ENROLLMENT_AUDIO,
+            "transcript": None,
+            "ai_response": None,
+            "output_audio_path": None,
+            "status": "pending",
+            "speaker_id": speaker_id,
+            "session_id": session_id,
+            "prior_query_id": prior_query_id,
+            "current_query_id": None,
+            "retrieved_chunk_ids": []
+        }
         
-        if result["status"] == "rejected":
+        final_state = await workflow_app.ainvoke(initial_state)
+        
+        if final_state["status"] == "rejected":
             return ProcessResponse(status="rejected")
             
-        transcript = result["transcript"]
-        answer, _ = query_rag_system(transcript)
-        
-        output_filename = f"response_{audio_file.filename}.mp3"
-        output_path = os.path.join(TEMP_AUDIO_DIR, output_filename)
-        tts.synthesize(answer, output_path)
+        output_path = final_state.get("output_audio_path")
+        output_filename = os.path.basename(output_path) if output_path else None
+        audio_url = f"/audio/{output_filename}" if output_filename else None
         
         return ProcessResponse(
             status="accepted",
-            transcript=transcript,
-            ai_response=answer,
-            audio_url=f"/audio/{output_filename}"
+            transcript=final_state.get("transcript"),
+            ai_response=final_state.get("ai_response"),
+            audio_url=audio_url,
+            query_id=final_state.get("current_query_id")
         )
         
     except Exception as e:
