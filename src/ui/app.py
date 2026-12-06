@@ -23,9 +23,9 @@ def process_voice_assistant(audio_path):
                 
             transcript = data.get("transcript", "")
             ai_response = data.get("ai_response", "")
-            audio_url = data.get("audio_url", "")
+            audio_url = data.get("audio_url") or ""
             
-            full_audio_url = f"http://localhost:8000{audio_url}"
+            full_audio_url = f"http://localhost:8000{audio_url}" if audio_url else None
             
             result_text = (
                 f"🔐 AUTHENTICATION: SUCCESSFUL\n"

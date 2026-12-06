@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Phase 1.1 — API, audio, and async TTS fixes
+- Fixed FastAPI `Form(default_factory=...)` by generating request/session IDs inside `/ask`.
+- Fixed `/audio/{filename}` to serve from `data/output_audio/`; TTS now writes unique `{query_id}.mp3` files.
+- Added `POST /ask-text` for agent-only development/evaluation without voice auth, STT, or TTS.
+- Added `GET /health` for liveness/readiness checks.
+- Made `TTSBackend.synthesize()` async-safe and awaited it from LangGraph TTS nodes.
+- Added lazy LLM-key validation (`Config.require_llm_key()`) so imports and tool-only paths work without `GROQ_API_KEY`.
+- Completed `requirements.txt` and added `.env.example`.
+- Updated the Gradio UI to tolerate responses without `audio_url`.
+
 ### Added 6/21/2026
 - Initial repository structure and Git configuration.
 - `.gitignore` configured to exclude environments and models.

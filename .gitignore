@@ -5,6 +5,9 @@ __pycache__/
 pretrained_models/
 data/raw_audio/*.wav
 data/enrollment/*.wav
+data/legacy_system.db
+data/temp_requests/
+data/output_audio/*.mp3
 *.ckpt
 *.pt
 *.bin

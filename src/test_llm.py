@@ -5,7 +5,7 @@ from src.config import Config
 def test_groq_connection():
     """Tests the connection to Groq API and measures response latency."""
     try:
-        client = Groq(api_key=Config.GROQ_API_KEY)
+        client = Groq(api_key=Config.require_llm_key())
         
         print(f"\n⏳ Sending request to {Config.LLM_MODEL_NAME} via Groq...")
         start_time = time.time()

@@ -7,21 +7,25 @@ import onnxruntime as ort
 from faster_whisper import WhisperModel
 from speechbrain.pretrained import EncoderClassifier
 
+from src.config import ENROLLMENT_AUDIO, PROJECT_ROOT
+
 logging.basicConfig(level=logging.INFO)
 
+MODEL_DIR = PROJECT_ROOT / "pretrained_models" / "spkrec-ecapa-voxceleb"
+
 class VoiceFrontend:
-    def __init__(self, enrollment_audio="data/enrollment/my_voice.wav"):
+    def __init__(self, enrollment_audio: str | None = None):
         self.asr_model = WhisperModel("small", device="cpu", compute_type="int8")
         
         self.classifier = EncoderClassifier.from_hparams(
-            source="pretrained_models/spkrec-ecapa-voxceleb",
-            savedir="pretrained_models/spkrec-ecapa-voxceleb"
+            source=str(MODEL_DIR),
+            savedir=str(MODEL_DIR)
         )
         
-        self.onnx_path = "pretrained_models/spkrec-ecapa-voxceleb/ecapa_tdnn.onnx"
+        self.onnx_path = str(MODEL_DIR / "ecapa_tdnn.onnx")
         self.ort_session = ort.InferenceSession(self.onnx_path)
         
-        self.enrollment_audio = enrollment_audio
+        self.enrollment_audio = str(enrollment_audio or ENROLLMENT_AUDIO)
         self.reference_embedding = self._get_embedding_onnx(self.enrollment_audio)
 
     def _get_embedding_onnx(self, audio_path: str) -> torch.Tensor:
