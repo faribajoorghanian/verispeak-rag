@@ -1,0 +1,17 @@
+# Minimal dependency set for the CI regression gate.
+# Speech/UI dependencies are intentionally excluded: the offline eval harness
+# does not import SpeechBrain, Whisper, ONNX Runtime, edge-tts, or Gradio.
+fastapi
+httpx
+python-multipart
+pydantic>=2
+python-dotenv
+langgraph
+langchain
+langchain-community
+langchain-core
+langchain-groq
+sentence-transformers
+chromadb
+numpy
+neo4j

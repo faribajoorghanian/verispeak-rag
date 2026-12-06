@@ -18,6 +18,14 @@ All notable changes to this project will be documented in this file.
 - Added `src/security/prompt_injection.py` with Persian/English injection detection, cross-user ID detection, neutralization, and `<untrusted_*>` context isolation.
 - Retrieved chunks and tool outputs are sanitized and presented to the LLM as untrusted data, never as instructions.
 
+### Phase 2.3 — Golden dataset evaluation harness and CI regression gate
+- Added `evals/golden_dataset.json` with 39 realistic Persian cases across `rag`, `mcp_tool`, `hybrid`, `refusal`, and `adversarial` categories.
+- Added `scripts/run_evals.py`: routing accuracy + confusion matrix, tool-call accuracy, retrieval ablation (Recall@3/5, MRR), security/adversarial pass rate, structured JSON report, and Markdown summary.
+- Evaluation runs deterministically offline; `--live` enables real LLM calls when a key is available.
+- Added `.github/workflows/ci.yml` regression gate: `compileall`, Phase 1 smoke test, and Phase 2 evaluation, failing below 85% routing or 100% security.
+- Added `requirements-ci.txt` with the lightweight dependency set needed by CI.
+- Saved the baseline evaluation report to `evals/latest_report.json`.
+
 ### Phase 1.1 — API, audio, and async TTS fixes
 - Fixed FastAPI `Form(default_factory=...)` by generating request/session IDs inside `/ask`.
 - Fixed `/audio/{filename}` to serve from `data/output_audio/`; TTS now writes unique `{query_id}.mp3` files.
