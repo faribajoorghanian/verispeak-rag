@@ -943,7 +943,7 @@ async def _collect_rag(
     prior_query_id: Optional[str],
     step_logger: AgentStepLogger,
 ) -> list[Any]:
-    from src.rag.query import retrieve_documents
+    from src.pipeline.retriever import retrieve_documents
 
     boost_ids: list[str] = []
     if not _graph_memory_available():
@@ -985,7 +985,11 @@ async def _collect_rag(
     rag_started = time.perf_counter()
     try:
         documents = await asyncio.to_thread(
-            retrieve_documents, query, 4, boost_ids
+            retrieve_documents,
+            query,
+            Config.RAG_TOP_K,
+            boost_ids,
+            Config.RAG_MODE,
         )
     except Exception as exc:  # pragma: no cover - retrieve_documents is defensive
         logger.warning("RAG retrieval failed: %s", exc)
@@ -995,6 +999,7 @@ async def _collect_rag(
         rag_started,
         status="ok" if documents else "empty",
         doc_count=len(documents),
+        rag_mode=Config.RAG_MODE,
     )
     return documents
 

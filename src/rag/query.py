@@ -51,28 +51,22 @@ def retrieve_documents(
     question: str,
     k: int = 4,
     boost_ids: Optional[Iterable[str]] = None,
+    mode: Optional[str] = None,
 ):
-    """Retrieve relevant chunks with an optional graph-memory boost.
+    """Retrieve relevant chunks using the configured hybrid retrieval mode.
 
     A small candidate pool is fetched, then chunks seen in the speaker's
     history/session are moved to the front.  Failures degrade to an empty
     result so a missing/empty Chroma store does not crash the agent.
     """
-    try:
-        db = get_vector_db()
-        pool_size = max(k, 8)
-        documents = db.similarity_search(question, k=pool_size)
-    except Exception as exc:  # pragma: no cover - depends on local DB state
-        logger.error("Chroma retrieval failed: %s", exc)
-        return []
+    from src.pipeline.retriever import retrieve_documents as _retrieve
 
-    boost_set = {str(item) for item in (boost_ids or []) if item}
-    if boost_set and documents:
-        indexed = list(enumerate(documents))
-        indexed.sort(key=lambda pair: (0 if get_doc_chunk_id(pair[1]) in boost_set else 1, pair[0]))
-        documents = [doc for _, doc in indexed]
-
-    return documents[:k]
+    return _retrieve(
+        question,
+        k=k,
+        boost_ids=boost_ids,
+        mode=mode or Config.RAG_MODE,
+    )
 
 
 def format_context(documents) -> str:

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Phase 2.1 — Persian normalization and hybrid retrieval
+- Added a dependency-free Persian normalizer (`src/utils/persian_norm.py`): Arabic/Persian character unification, Persian/Arabic digit conversion, ZWNJ/diacritic/whitespace normalization, and BM25 tokenization.
+- Added `src/pipeline/retriever.py` with `dense`, `normalized_dense`, and `hybrid` retrieval modes.
+- Hybrid mode combines Chroma dense rankings with BM25 (`rank_bm25` when installed, otherwise a pure-Python implementation) using Reciprocal Rank Fusion (RRF).
+- Added configurable `RAG_MODE` and `RAG_TOP_K`; the agent now retrieves through the selected mode.
+- Kept the existing `src/rag/query.py:retrieve_documents()` API as a backward-compatible delegate.
+
 ### Phase 1.1 — API, audio, and async TTS fixes
 - Fixed FastAPI `Form(default_factory=...)` by generating request/session IDs inside `/ask`.
 - Fixed `/audio/{filename}` to serve from `data/output_audio/`; TTS now writes unique `{query_id}.mp3` files.

@@ -68,6 +68,12 @@ class Config:
     ENROLLMENT_AUDIO = ENROLLMENT_AUDIO
     LEGACY_DB_PATH = LEGACY_DB_PATH
 
+    # Retrieval -------------------------------------------------------------
+    RAG_MODE = os.getenv("RAG_MODE", "hybrid").strip().lower()
+    if RAG_MODE not in {"dense", "normalized_dense", "hybrid"}:
+        RAG_MODE = "hybrid"
+    RAG_TOP_K = int(os.getenv("RAG_TOP_K", "4"))
+
     # MCP -------------------------------------------------------------------
     MCP_SERVER_TIMEOUT = float(os.getenv("MCP_SERVER_TIMEOUT", "20.0"))
 
