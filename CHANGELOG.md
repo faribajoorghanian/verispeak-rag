@@ -11,6 +11,13 @@ All notable changes to this project will be documented in this file.
 - Added configurable `RAG_MODE` and `RAG_TOP_K`; the agent now retrieves through the selected mode.
 - Kept the existing `src/rag/query.py:retrieve_documents()` API as a backward-compatible delegate.
 
+### Phase 2.2 — Verification-gated tools and prompt-injection defense
+- Added `is_verified` to the agent state, `AskTextRequest`, and both API paths (default `True` for text/dev mode).
+- MCP tool calls always inject the authenticated `speaker_id`; LLM-supplied IDs can no longer override it.
+- Unverified contexts are blocked deterministically with a clean refusal before any MCP call.
+- Added `src/security/prompt_injection.py` with Persian/English injection detection, cross-user ID detection, neutralization, and `<untrusted_*>` context isolation.
+- Retrieved chunks and tool outputs are sanitized and presented to the LLM as untrusted data, never as instructions.
+
 ### Phase 1.1 — API, audio, and async TTS fixes
 - Fixed FastAPI `Form(default_factory=...)` by generating request/session IDs inside `/ask`.
 - Fixed `/audio/{filename}` to serve from `data/output_audio/`; TTS now writes unique `{query_id}.mp3` files.

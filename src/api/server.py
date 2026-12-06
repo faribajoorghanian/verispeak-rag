@@ -63,6 +63,9 @@ class AskTextRequest(BaseModel):
     speaker_id: str = Field(default="user_001", min_length=1, max_length=128)
     session_id: str | None = Field(default=None, max_length=128)
     prior_query_id: str | None = Field(default=None, max_length=128)
+    # Development/evaluation mode defaults to verified; tests can explicitly
+    # exercise the unverified path by sending false.
+    is_verified: bool = Field(default=True)
 
 
 class AskTextResponse(AgentResponse):
@@ -100,6 +103,7 @@ async def process_voice_query(
             "status": "pending",
             "speaker_id": speaker_id,
             "session_id": session_id,
+            "is_verified": True,
             "prior_query_id": prior_query_id,
             "current_query_id": None,
             "retrieved_chunk_ids": [],
@@ -152,6 +156,7 @@ async def process_text_query(payload: AskTextRequest):
         "status": "accepted",
         "speaker_id": payload.speaker_id,
         "session_id": session_id,
+        "is_verified": payload.is_verified,
         "prior_query_id": payload.prior_query_id,
         "current_query_id": None,
         "retrieved_chunk_ids": [],
