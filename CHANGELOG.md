@@ -14,6 +14,13 @@ All notable changes to this project will be documented in this file.
 - Completed `requirements.txt` and added `.env.example`.
 - Updated the Gradio UI to tolerate responses without `audio_url`.
 
+### Phase 1.2 — MCP legacy-system server
+- Added a dependency-free MCP JSON-RPC 2.0 stdio server (`src/mcp_server/server.py`) with `tools/list` and `tools/call`.
+- Exposed `get_user_account`, `get_user_tickets`, and `create_support_ticket`.
+- Seeded a realistic Persian/English SQLite legacy system (`user_accounts`, `support_tickets`).
+- Added an async MCP client for tool discovery and invocation with timeouts and error handling.
+- Ignored generated runtime artifacts (`data/legacy_system.db`, temp requests, output audio).
+
 ### Added 6/21/2026
 - Initial repository structure and Git configuration.
 - `.gitignore` configured to exclude environments and models.
