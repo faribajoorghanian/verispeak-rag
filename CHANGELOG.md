@@ -21,6 +21,15 @@ All notable changes to this project will be documented in this file.
 - Added an async MCP client for tool discovery and invocation with timeouts and error handling.
 - Ignored generated runtime artifacts (`data/legacy_system.db`, temp requests, output audio).
 
+### Phase 1.3 — Agentic LangGraph upgrade
+- Refactored the LangGraph agent to route between RAG, MCP tools, hybrid, and refusal, using deterministic guardrails plus LLM routing for ambiguous queries.
+- Enforced Pydantic v2 `AgentResponse` structured output for every request.
+- Added per-step structured JSON timing logs and optional Langfuse tracing.
+- Added a Neo4j circuit breaker and an `NEO4J_ENABLED` development switch.
+- Expanded the Persian knowledge base and re-ingested 31 ChromaDB chunks.
+- Added `scripts/test_phase1.py` (21 checks).
+- Fixed structured-output chains by piping prompts into `with_structured_output` instead of passing raw dictionaries.
+
 ### Added 6/21/2026
 - Initial repository structure and Git configuration.
 - `.gitignore` configured to exclude environments and models.

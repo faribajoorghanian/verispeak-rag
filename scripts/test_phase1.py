@@ -1,0 +1,379 @@
+"""Phase 1 smoke test.
+
+Covers:
+1. SQLite schema creation + direct legacy-system functions.
+2. MCP server discovery/tool calls through the async client.
+3. FastAPI /ask-text schema import + OpenAPI generation.
+
+Run with the project conda interpreter:
+    C:\\Users\\FARIBA\\anaconda3\\envs\\verispeak\\python.exe scripts/test_phase1.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sqlite3
+import sys
+import traceback
+import uuid
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+# Make the smoke test deterministic and avoid waiting on an optional Neo4j.
+os.environ["NEO4J_ENABLED"] = "false"
+
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+results: list[tuple[str, bool, str]] = []
+
+
+def record(name: str, ok: bool, detail: str = "") -> bool:
+    results.append((name, ok, detail))
+    status = "PASS" if ok else "FAIL"
+    print(f"[{status}] {name}" + (f" -> {detail}" if detail else ""))
+    return ok
+
+
+def run_sync(name: str, func):
+    try:
+        value = func()
+        record(name, True)
+        return value
+    except Exception as exc:
+        record(name, False, f"{type(exc).__name__}: {exc}")
+        traceback.print_exc()
+        return None
+
+
+def delete_ticket(ticket_id: str) -> None:
+    """Remove smoke-test rows so the seeded database stays clean."""
+    from src.config import LEGACY_DB_PATH
+
+    connection = sqlite3.connect(str(LEGACY_DB_PATH))
+    try:
+        connection.execute(
+            "DELETE FROM support_tickets WHERE ticket_id = ?", (ticket_id,)
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def test_direct_legacy_db() -> dict[str, str]:
+    from src.mcp_server import legacy_db
+
+    path = run_sync("SQLite schema initialized", lambda: legacy_db.init_db())
+    if path is not None:
+        record(
+            "SQLite file exists",
+            Path(path).exists(),
+            str(path),
+        )
+
+    summary = run_sync(
+        "Legacy DB summary", lambda: legacy_db.get_database_summary()
+    )
+    if summary is not None:
+        record(
+            "Seed users present",
+            summary.get("users", 0) >= 5,
+            f"users={summary.get('users')} tickets={summary.get('tickets')}",
+        )
+
+    account = run_sync(
+        "Direct get_user_account(user_001)",
+        lambda: legacy_db.get_user_account("user_001"),
+    )
+    if account is not None:
+        record(
+            "Account tier/status/balance/quota",
+            account.get("found") is True
+            and account.get("tier") == "gold"
+            and account.get("status") == "active"
+            and "balance_toman" in account
+            and "quota_remaining_seconds" in account,
+            f"tier={account.get('tier')} status={account.get('status')} "
+            f"balance={account.get('balance_toman')} "
+            f"quota_left={account.get('quota_remaining_seconds')}",
+        )
+
+    tickets = run_sync(
+        "Direct get_user_tickets(user_001)",
+        lambda: legacy_db.get_user_tickets("user_001"),
+    )
+    if tickets is not None:
+        record(
+            "Open and closed tickets returned",
+            tickets.get("found") is True
+            and tickets.get("open_count", 0) >= 1
+            and tickets.get("closed_count", 0) >= 1,
+            f"total={tickets.get('total')} open={tickets.get('open_count')} "
+            f"closed={tickets.get('closed_count')}",
+        )
+
+    subject = f"Phase1 direct smoke {uuid.uuid4().hex[:8]}"
+    created = run_sync(
+        "Direct create_support_ticket",
+        lambda: legacy_db.create_support_ticket(
+            "user_001", subject=subject, priority="high"
+        ),
+    )
+    created_id = ""
+    if created is not None:
+        created_id = str(created.get("ticket_id", ""))
+        record(
+            "Created ticket has ID/status/open",
+            created_id.startswith("TCK-")
+            and created.get("status") == "open"
+            and created.get("priority") == "high",
+            f"ticket_id={created_id}",
+        )
+        if created_id:
+            delete_ticket(created_id)
+
+    return {"created_id": created_id}
+
+
+async def test_mcp_server() -> dict[str, str]:
+    from src.mcp_server.client import MCPClient
+
+    expected = {
+        "get_user_account",
+        "get_user_tickets",
+        "create_support_ticket",
+    }
+    created_id = ""
+
+    try:
+        async with MCPClient() as client:
+            tools = await client.list_tools()
+            names = {
+                tool.get("name")
+                for tool in tools
+                if isinstance(tool, dict) and tool.get("name")
+            }
+            record(
+                "MCP tools/list discovery",
+                names == expected,
+                f"tools={sorted(names)}",
+            )
+
+            account = await client.call_tool_json(
+                "get_user_account", {"speaker_id": "user_001"}
+            )
+            record(
+                "MCP get_user_account",
+                isinstance(account, dict)
+                and account.get("found") is True
+                and account.get("tier") == "gold",
+                f"tier={account.get('tier') if isinstance(account, dict) else None}",
+            )
+
+            tickets = await client.call_tool_json(
+                "get_user_tickets", {"speaker_id": "user_001"}
+            )
+            record(
+                "MCP get_user_tickets",
+                isinstance(tickets, dict)
+                and tickets.get("found") is True
+                and tickets.get("total", 0) >= 2,
+                f"total={tickets.get('total') if isinstance(tickets, dict) else None}",
+            )
+
+            subject = f"Phase1 MCP smoke {uuid.uuid4().hex[:8]}"
+            created = await client.call_tool_json(
+                "create_support_ticket",
+                {
+                    "speaker_id": "user_001",
+                    "subject": subject,
+                    "priority": "urgent",
+                },
+            )
+            if isinstance(created, dict):
+                created_id = str(created.get("ticket_id", ""))
+            record(
+                "MCP create_support_ticket",
+                created_id.startswith("TCK-")
+                and isinstance(created, dict)
+                and created.get("status") == "open",
+                f"ticket_id={created_id}",
+            )
+
+            if created_id:
+                follow_up = await client.call_tool_json(
+                    "get_user_tickets", {"speaker_id": "user_001"}
+                )
+                ids = {
+                    ticket.get("ticket_id")
+                    for ticket in (follow_up.get("tickets") or [])
+                    if isinstance(ticket, dict)
+                }
+                record(
+                    "MCP-created ticket is visible",
+                    created_id in ids,
+                    f"ticket_id={created_id}",
+                )
+
+            # Error path: unknown user should return a tool error, not crash.
+            unknown = await client.call_tool_json(
+                "get_user_account", {"speaker_id": "missing_user_999"}
+            )
+            record(
+                "MCP unknown user handled",
+                isinstance(unknown, dict) and unknown.get("found") is False,
+                "found=False",
+            )
+
+    except Exception as exc:
+        record("MCP client session", False, f"{type(exc).__name__}: {exc}")
+        traceback.print_exc()
+    finally:
+        if created_id:
+            try:
+                delete_ticket(created_id)
+            except Exception as exc:
+                record("Cleanup MCP ticket", False, str(exc))
+
+    return {"created_id": created_id}
+
+
+def test_fastapi_schema() -> None:
+    try:
+        from src.api.server import (  # noqa: F401
+            AskTextRequest,
+            AskTextResponse,
+            ProcessResponse,
+            app,
+        )
+    except Exception as exc:
+        record(
+            "FastAPI /ask-text schema import",
+            False,
+            f"{type(exc).__name__}: {exc}",
+        )
+        traceback.print_exc()
+        return
+
+    record("FastAPI /ask-text schema import", True)
+
+    try:
+        request = AskTextRequest(
+            query="موجودی حساب من چقدر است؟",
+            speaker_id="user_001",
+        )
+        record(
+            "AskTextRequest accepts JSON fields",
+            request.query.startswith("موجودی") and request.speaker_id == "user_001"
+            and request.session_id is None,
+            "query/speaker_id/session_id OK",
+        )
+    except Exception as exc:
+        record("AskTextRequest accepts JSON fields", False, str(exc))
+
+    try:
+        response = AskTextResponse(
+            answer="پاسخ آزمایشی",
+            route_used="mcp_tool",
+            tools_called=["get_user_account"],
+            sources=[],
+            latency_ms=12.5,
+            status="accepted",
+            query_id="test-query-id",
+        )
+        record(
+            "AskTextResponse structured fields",
+            response.route_used == "mcp_tool"
+            and response.query_id == "test-query-id"
+            and response.latency_ms == 12.5,
+            "answer/route_used/tools_called/sources/latency_ms/status/query_id",
+        )
+    except Exception as exc:
+        record("AskTextResponse structured fields", False, str(exc))
+
+    try:
+        schema = app.openapi()
+        path = schema.get("paths", {}).get("/ask-text", {})
+        post = path.get("post", {})
+        request_ref = (
+            post.get("requestBody", {})
+            .get("content", {})
+            .get("application/json", {})
+            .get("schema", {})
+            .get("$ref", "")
+        )
+        response_ref = (
+            post.get("responses", {})
+            .get("200", {})
+            .get("content", {})
+            .get("application/json", {})
+            .get("schema", {})
+            .get("$ref", "")
+        )
+        components = schema.get("components", {}).get("schemas", {})
+        record(
+            "OpenAPI exposes POST /ask-text",
+            bool(post)
+            and request_ref.endswith("/AskTextRequest")
+            and response_ref.endswith("/AskTextResponse")
+            and "AskTextRequest" in components
+            and "AskTextResponse" in components,
+            f"request={request_ref} response={response_ref}",
+        )
+    except Exception as exc:
+        record("OpenAPI exposes POST /ask-text", False, str(exc))
+        traceback.print_exc()
+
+    # Ensure the old /ask form endpoint also generates cleanly (Form default fix).
+    try:
+        schema = app.openapi()
+        record(
+            "OpenAPI exposes POST /ask",
+            "/ask" in schema.get("paths", {})
+            and "post" in schema["paths"]["/ask"],
+            "form endpoint present",
+        )
+    except Exception as exc:
+        record("OpenAPI exposes POST /ask", False, str(exc))
+
+
+async def main() -> int:
+    print("\n=== VeriSpeak Phase 1 smoke test ===\n")
+    print(f"Project root: {PROJECT_ROOT}")
+    print(f"Python: {sys.executable}\n")
+
+    test_direct_legacy_db()
+    print()
+    await test_mcp_server()
+    print()
+    test_fastapi_schema()
+
+    passed = sum(1 for _, ok, _ in results if ok)
+    failed = len(results) - passed
+    print("\n=== Summary ===")
+    print(f"Passed: {passed}")
+    print(f"Failed: {failed}")
+    print(f"Total:  {len(results)}")
+
+    if failed:
+        print("\nFailed checks:")
+        for name, ok, detail in results:
+            if not ok:
+                print(f"  - {name}: {detail}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    if sys.platform == "win32":
+        try:
+            asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+        except Exception:
+            pass
+    raise SystemExit(asyncio.run(main()))

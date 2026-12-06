@@ -4,8 +4,20 @@ import uuid
 from typing import Optional
 
 class GraphMemoryService:
-    def __init__(self, uri: str, user: str, password: str):
-        self._driver = AsyncGraphDatabase.driver(uri, auth=(user, password))
+    def __init__(
+        self,
+        uri: str,
+        user: str,
+        password: str,
+        connection_timeout: float = 2.0,
+    ):
+        self._driver = AsyncGraphDatabase.driver(
+            uri,
+            auth=(user, password),
+            connection_timeout=connection_timeout,
+            connection_acquisition_timeout=connection_timeout,
+            max_connection_pool_size=10,
+        )
 
     async def close(self):
         await self._driver.close()
