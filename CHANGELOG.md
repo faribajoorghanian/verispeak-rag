@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Phase 3 — Write safety, React UI, and evidence-led docs
+- Added speaker-scoped `idempotency_key` support to `create_support_ticket`, backed by a SQLite unique index and replay-safe lookups.
+- Added a two-turn confirmation gate: ticket creation returns a Persian `confirmation_required` prompt and only writes when `confirm_action=true` is supplied with the server-issued key.
+- Added `pending_action` metadata to `AgentResponse` and `/ask-text`; the LangGraph state now carries confirmation/idempotency fields.
+- Enabled CORS for the Vite dev origins `http://localhost:5173` and `http://127.0.0.1:5173`.
+- Added a minimal RTL React + TypeScript frontend with speaker selector, debug mode, `is_verified` control, and route/tool/source/latency badges.
+- Expanded the golden dataset to 40 cases, including the unconfirmed ticket-create case, and kept routing/security at 100%.
+- Rewrote `README.md` around the verified metrics, trust boundaries, and candid limitations/roadmap.
+
 ### Phase 2.1 — Persian normalization and hybrid retrieval
 - Added a dependency-free Persian normalizer (`src/utils/persian_norm.py`): Arabic/Persian character unification, Persian/Arabic digit conversion, ZWNJ/diacritic/whitespace normalization, and BM25 tokenization.
 - Added `src/pipeline/retriever.py` with `dense`, `normalized_dense`, and `hybrid` retrieval modes.

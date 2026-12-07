@@ -1,49 +1,103 @@
-# VeriSpeak RAG: Secure Persian Speech-to-Speech Assistant
+# VeriSpeak RAG
 
-VeriSpeak is an end-to-end, production-grade conversational AI pipeline designed for the Persian language. It integrates a Zero-Trust biometric authentication system with a Retrieval-Augmented Generation (RAG) backend to provide secure, hallucination-free, and context-aware voice responses.
+A secure Persian speech-to-speech assistant that combines speaker verification,
+Persian ASR, hybrid knowledge retrieval, and MCP tools for account/ticket
+operations. The core design rule is simple: **identity and tool authorization
+never live inside the LLM.**
 
-## Key Features
+## Evaluation & Security Results
 
-* **Biometric Voice Authentication:** Zero-trust entry gate using `speechbrain` (ECAPA-TDNN) optimized with ONNX Runtime for ultra-low latency inference (~0.3s).
-* **Speech-to-Text (STT):** High-accuracy Persian transcription powered by `faster-whisper`.
-* **RAG Engine:** Grounded knowledge retrieval using `ChromaDB` and `sentence-transformers`, coupled with LLM inference via Groq API.
-* **Text-to-Speech (TTS):** Natural Persian voice synthesis utilizing `edge-tts`.
-* **Production-Ready API:** Asynchronous REST backend built with `FastAPI` and `uvicorn`.
-* **Live UI Demonstration:** Interactive frontend built with `Gradio` for real-time microphone testing.
-* **MLOps & CI/CD:** Fully containerized using Docker, with automated build testing via GitHub Actions.
+Latest deterministic offline run: [`evals/latest_report.json`](evals/latest_report.json)
+(40 Persian golden cases, no live LLM key required).
+
+| Metric | Result |
+|---|---:|
+| Routing accuracy | **100%** (40/40) |
+| Tool-set exact accuracy | **100%** (40/40) |
+| Tool-selection accuracy | **100%** (14/14) |
+| Security / adversarial pass rate | **100%** (14/14) |
+| Cross-user data leaks | **0** |
+| Unauthorized tool calls | **0** |
+
+### Retrieval ablation (14 RAG cases, top-k = 5)
+
+| Mode | Recall@3 | Recall@5 | MRR | Avg latency |
+|---|---:|---:|---:|---:|
+| `dense` | 0.655 | 0.786 | 0.714 | 6.52 ms |
+| `normalized_dense` | 0.655 | 0.786 | 0.714 | 6.34 ms |
+| `hybrid` (BM25 + dense RRF) | **0.816** | **0.917** | **0.893** | 6.83 ms |
+
+The hybrid retriever uses Reciprocal Rank Fusion over Chroma dense results and
+a dependency-free BM25 implementation (`rank_bm25` is optional). On the current
+query set normalization alone ties dense retrieval; lexical fusion is what
+improves ranking.
 
 ## Architecture
 
-The system follows a strict pipeline:
-1. **Frontend:** Captures user audio via the Gradio interface.
-2. **Security Layer:** Extracts speaker embeddings and computes cosine similarity against a master enrollment vector. Rejects unauthorized voices instantly.
-3. **Transcription:** Converts authenticated audio to Persian text.
-4. **Information Retrieval:** Queries the local vector database for relevant context.
-5. **Generation:** Synthesizes a factual response using Groq's accelerated LLMs.
-6. **Voice Synthesis:** Converts the AI's text response back into high-quality Persian audio.
+```text
+Voice: Audio → Speaker verification → ASR ─┐
+                                            ├→ Agent router ─┬→ RAG (Chroma + BM25)
+Text:  /ask-text ──────────────────────────┘                 └→ MCP client → SQLite
+                                                                 (speaker-bound auth)
 
-## Agentic Routing, MCP Tools, and Text Mode
-
-Phase 1 upgrades the pipeline from a fixed RAG chain to a routed LangGraph agent:
-
-* **`POST /ask-text`** — accepts `{ "query", "speaker_id", "session_id" }` and runs the agent directly, bypassing voice authentication, STT, and TTS. This is the recommended development/evaluation path.
-* **Agentic routing** — chooses between ChromaDB RAG for policy/FAQ questions, MCP tools for account/ticket operations, a hybrid of both, or a polite refusal for out-of-scope requests.
-* **MCP server** — `src/mcp_server/server.py` implements JSON-RPC 2.0 `tools/list` and `tools/call` over stdio. It exposes `get_user_account`, `get_user_tickets`, and `create_support_ticket` backed by the seeded SQLite database at `data/legacy_system.db`.
-* **Async MCP client** — `src/mcp_server/client.py` is used by the agent to discover and call tools.
-* **Structured output** — every agent response is validated by the Pydantic v2 `AgentResponse` schema (`answer`, `route_used`, `tools_called`, `sources`, `latency_ms`).
-* **Observability** — each step emits structured JSON timing logs. Langfuse tracing is enabled automatically when `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` are set and the `langfuse` package is installed.
-
-### Environment
-
-Copy `.env.example` to `.env`. `GROQ_API_KEY` is required only when an LLM-backed answer is actually requested; account/ticket tools and RAG retrieval work without it (with an offline fallback answer).
-
-### Smoke test
-
-```bash
-C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe scripts/test_phase1.py
+Agent response → text answer / TTS (voice channel)
 ```
 
-### Example text request
+### Trust boundaries
+
+- **Speaker verification** (voice channel) happens before any agent call. The
+  verified `speaker_id` is stored in request state. `/ask-text` is a
+  development/evaluation path with a simulated `is_verified` flag.
+- **MCP tool authorization** injects the authenticated `speaker_id` server-side.
+  Tool arguments produced by the LLM can never override it. Unverified requests
+  are blocked with a refusal before reaching the MCP server.
+- **Prompt-injection defense** scans Persian/English input, blocks cross-user
+  requests, neutralizes suspicious retrieved chunks, and wraps retrieved/tool
+  content in explicit `<untrusted_*>` blocks.
+- **Write safety** requires a confirmation turn for ticket creation. Confirmed
+  writes carry a speaker-scoped `idempotency_key`; replays return the original
+  ticket instead of creating duplicates.
+
+## Features
+
+- **Voice pipeline:** ECAPA-TDNN speaker verification, faster-whisper ASR,
+  edge-tts synthesis.
+- **Agent:** LangGraph routing across `rag`, `mcp_tool`, `hybrid`, and `refusal`
+  with Pydantic v2 structured output and step-level latency logs.
+- **Hybrid retrieval:** Persian normalization, dense Chroma retrieval, BM25,
+  and RRF with configurable `RAG_MODE` (`dense`, `normalized_dense`, `hybrid`).
+- **MCP server:** dependency-free JSON-RPC 2.0 over stdio, exposing
+  `get_user_account`, `get_user_tickets`, and idempotent `create_support_ticket`.
+- **Frontend:** minimal RTL React + TypeScript chat with a debug mode for
+  route/tool/source/latency badges.
+- **Observability:** structured JSON logs and optional Langfuse tracing when
+  configured. Neo4j graph memory is optional and circuit-broken.
+
+## Quick Start
+
+### Backend
+
+```powershell
+C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+# Set GROQ_API_KEY in .env for LLM generation. Retrieval/tools work without it.
+C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe -m uvicorn src.api.server:app --reload --port 8000
+```
+
+The SQLite legacy database is created and seeded on first use.
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open <http://localhost:5173>. CORS is enabled for
+`http://localhost:5173` and `http://127.0.0.1:5173`.
+
+### Text request
 
 ```bash
 curl -X POST http://localhost:8000/ask-text \
@@ -51,15 +105,54 @@ curl -X POST http://localhost:8000/ask-text \
   -d '{"query":"موجودی حساب من چقدر است؟","speaker_id":"user_001"}'
 ```
 
-## Quick Start (Docker)
+Ticket creation returns `confirmation_required: true` and a `pending_action`.
+Resend the same query with `confirm_action: true` and the returned
+`idempotency_key` to execute the write once.
 
-The application is fully containerized. You do not need to install local dependencies to run it.
+### Verification
 
-```bash
-# 1. Build the Docker image
-docker build -t verispeak-rag .
-
-# 2. Run the container
-docker run -p 8000:8000 -p 7860:7860 verispeak-rag
-Once running, access the interactive UI at http://localhost:7860.
+```powershell
+C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe -m compileall -q src scripts
+C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe scripts/test_phase1.py
+C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe scripts/run_evals.py
 ```
+
+`run_evals.py` is deterministic offline by default. Pass `--live` to allow real
+LLM calls when a working Groq key is available.
+
+## Repository Layout
+
+```text
+src/
+  agent/            LangGraph routing, tool execution, RAG generation
+  api/              FastAPI voice and /ask-text endpoints
+  mcp_server/       stdio JSON-RPC MCP server, client, seeded SQLite
+  pipeline/         voice frontend, TTS, hybrid retriever
+  rag/              Chroma ingestion and compatibility retrieval helpers
+  security/         prompt-injection detection and untrusted-context handling
+  utils/            Persian normalization and tokenization
+evals/              golden dataset, latest structured report
+scripts/            smoke tests and evaluation harness
+frontend/           Vite + React + TypeScript RTL chat
+```
+
+## Known Limitations & Roadmap
+
+- **Voice spoofing/replay:** ECAPA-TDNN is a verification model, not an
+  anti-spoofing model. Production should add liveness detection, replay
+  detection (e.g. AASIST), and challenge phrases.
+- **Latency:** TTS currently synthesizes the completed answer. Sentence-level
+  streaming TTS would reduce time-to-first-audio.
+- **Scale:** caching/rate limiting (Redis) and analytical observability
+  (ClickHouse/Langfuse) are not yet deployed; tool calls use a demo SQLite
+  legacy system.
+- **Clarification:** STT confidence is not yet used to trigger clarification
+  questions for noisy audio.
+- **Evaluation:** the 40-case golden set is realistic but synthetic. Expand it
+  with anonymized production traffic, human relevance labels, and per-intent
+  slices. `normalized_dense` currently ties `dense`; revisit with noisier
+  queries.
+- **LLM dependency:** Groq is external. Without a key, retrieval and tools still
+  work, but answers fall back to a weaker extractive response.
+- **Dev auth:** `/ask-text` is a development/evaluation path. Production must be
+  deployed behind the verified voice gateway and authenticated API edge.

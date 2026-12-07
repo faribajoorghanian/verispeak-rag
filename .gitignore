@@ -12,3 +12,6 @@ data/output_audio/*.mp3
 *.pt
 *.bin
 .ipynb_checkpoints/
+node_modules/
+frontend/dist/
+frontend/.env.local
