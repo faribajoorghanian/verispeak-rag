@@ -77,11 +77,11 @@ Agent response → text answer / TTS (voice channel)
 
 ### Backend
 
-```powershell
-C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env
-# Set GROQ_API_KEY in .env for LLM generation. Retrieval/tools work without it.
-C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe -m uvicorn src.api.server:app --reload --port 8000
+```bash
+pip install -r requirements.txt
+cp .env.example .env
+# Set GROQ_API_KEY in .env for LLM generation. Retrieval and MCP tools work without it.
+uvicorn src.api.server:app --reload --port 8000
 ```
 
 The SQLite legacy database is created and seeded on first use.
@@ -111,10 +111,10 @@ Resend the same query with `confirm_action: true` and the returned
 
 ### Verification
 
-```powershell
-C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe -m compileall -q src scripts
-C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe scripts/test_phase1.py
-C:\Users\FARIBA\anaconda3\envs\verispeak\python.exe scripts/run_evals.py
+```bash
+python -m compileall -q src scripts
+python scripts/test_phase1.py
+python scripts/run_evals.py
 ```
 
 `run_evals.py` is deterministic offline by default. Pass `--live` to allow real
