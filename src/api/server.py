@@ -5,6 +5,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -33,6 +34,18 @@ TEMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="VeriSpeak RAG API")
+
+# Local Vite dev servers.  The API remains same-origin for production builds.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class ProcessResponse(BaseModel):
@@ -66,6 +79,9 @@ class AskTextRequest(BaseModel):
     # Development/evaluation mode defaults to verified; tests can explicitly
     # exercise the unverified path by sending false.
     is_verified: bool = Field(default=True)
+    # Write actions require an explicit second turn (or the UI confirm button).
+    confirm_action: bool = Field(default=False)
+    idempotency_key: str | None = Field(default=None, max_length=200)
 
 
 class AskTextResponse(AgentResponse):
@@ -81,6 +97,8 @@ async def process_voice_query(
     session_id: str | None = Form(default=None),
     speaker_id: str = Form(default="user_001"),
     prior_query_id: str | None = Form(default=None),
+    confirm_action: bool = Form(default=True),
+    idempotency_key: str | None = Form(default=None),
 ):
     # FastAPI cannot use default_factory with Form(); generate inside instead.
     if session_id is None:
@@ -104,6 +122,8 @@ async def process_voice_query(
             "speaker_id": speaker_id,
             "session_id": session_id,
             "is_verified": True,
+            "confirm_action": confirm_action,
+            "idempotency_key": idempotency_key,
             "prior_query_id": prior_query_id,
             "current_query_id": None,
             "retrieved_chunk_ids": [],
@@ -157,6 +177,8 @@ async def process_text_query(payload: AskTextRequest):
         "speaker_id": payload.speaker_id,
         "session_id": session_id,
         "is_verified": payload.is_verified,
+        "confirm_action": payload.confirm_action,
+        "idempotency_key": payload.idempotency_key,
         "prior_query_id": payload.prior_query_id,
         "current_query_id": None,
         "retrieved_chunk_ids": [],

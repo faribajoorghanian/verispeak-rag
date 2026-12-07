@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS support_tickets (
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL,
     closed_at    TEXT,
+    idempotency_key TEXT,
     FOREIGN KEY (speaker_id) REFERENCES user_accounts(speaker_id) ON DELETE CASCADE
 );
 
@@ -247,6 +248,25 @@ def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
     return connection
 
 
+def _ensure_schema_migrations(connection: sqlite3.Connection) -> None:
+    """Add Phase 3 columns/indexes to databases created by older versions."""
+    columns = {
+        row[1]
+        for row in connection.execute("PRAGMA table_info(support_tickets)").fetchall()
+    }
+    if "idempotency_key" not in columns:
+        connection.execute(
+            "ALTER TABLE support_tickets ADD COLUMN idempotency_key TEXT"
+        )
+    connection.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_idempotency
+            ON support_tickets (speaker_id, idempotency_key)
+            WHERE idempotency_key IS NOT NULL
+        """
+    )
+
+
 def _normalize_priority(priority: str | None) -> str:
     if priority is None or not str(priority).strip():
         return "medium"
@@ -339,6 +359,7 @@ def init_db(db_path: str | Path | None = None, reset: bool = False) -> Path:
     connection = _connect(path)
     try:
         connection.executescript(SCHEMA)
+        _ensure_schema_migrations(connection)
         seed_database(connection, force=reset)
         connection.commit()
     finally:
@@ -418,9 +439,15 @@ def create_support_ticket(
     subject: str,
     priority: str = "medium",
     description: str | None = None,
+    idempotency_key: str | None = None,
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Insert a new ticket and return the generated ticket row."""
+    """Insert a new ticket and return the generated ticket row.
+
+    When ``idempotency_key`` is supplied, the key is scoped to the speaker and
+    stored with a unique index.  A replay returns the original ticket instead
+    of creating a duplicate.
+    """
     speaker_id = str(speaker_id or "").strip()
     subject = str(subject or "").strip()
     if not speaker_id:
@@ -430,6 +457,9 @@ def create_support_ticket(
 
     subject = subject[:300]
     normalized_priority = _normalize_priority(priority)
+    key = str(idempotency_key).strip() if idempotency_key else None
+    if key:
+        key = key[:200]
     now = _now()
 
     connection = _connect(db_path)
@@ -441,35 +471,67 @@ def create_support_ticket(
         if account is None:
             raise ValueError(f"User account not found for speaker_id='{speaker_id}'")
 
-        cursor = connection.execute(
-            """
-            INSERT INTO support_tickets (
-                ticket_id, speaker_id, subject, description, priority,
-                status, created_at, updated_at, closed_at
-            ) VALUES (
+        if key:
+            existing = connection.execute(
+                """
+                SELECT * FROM support_tickets
+                WHERE speaker_id = ? AND idempotency_key = ?
+                """,
+                (speaker_id, key),
+            ).fetchone()
+            if existing is not None:
+                ticket = _decorate_ticket(existing)
+                ticket["idempotent_replay"] = True
+                return ticket
+
+        try:
+            cursor = connection.execute(
+                """
+                INSERT INTO support_tickets (
+                    ticket_id, speaker_id, subject, description, priority,
+                    status, created_at, updated_at, closed_at, idempotency_key
+                ) VALUES (
+                    (
+                        SELECT 'TCK-' || (
+                            COALESCE(
+                                MAX(CAST(SUBSTR(ticket_id, 5) AS INTEGER)),
+                                1000
+                            ) + 1
+                        )
+                        FROM support_tickets
+                        WHERE ticket_id LIKE 'TCK-%'
+                    ),
+                    ?, ?, ?, ?, 'open', ?, ?, NULL, ?
+                )
+                """,
                 (
-                    SELECT 'TCK-' || (
-                        COALESCE(
-                            MAX(CAST(SUBSTR(ticket_id, 5) AS INTEGER)),
-                            1000
-                        ) + 1
-                    )
-                    FROM support_tickets
-                    WHERE ticket_id LIKE 'TCK-%'
+                    speaker_id,
+                    subject,
+                    description,
+                    normalized_priority,
+                    now,
+                    now,
+                    key,
                 ),
-                ?, ?, ?, ?, 'open', ?, ?, NULL
             )
-            """,
-            (
-                speaker_id,
-                subject,
-                description,
-                normalized_priority,
-                now,
-                now,
-            ),
-        )
-        connection.commit()
+            connection.commit()
+        except sqlite3.IntegrityError:
+            # A concurrent replay may win the unique-index race.
+            connection.rollback()
+            if key:
+                existing = connection.execute(
+                    """
+                    SELECT * FROM support_tickets
+                    WHERE speaker_id = ? AND idempotency_key = ?
+                    """,
+                    (speaker_id, key),
+                ).fetchone()
+                if existing is not None:
+                    ticket = _decorate_ticket(existing)
+                    ticket["idempotent_replay"] = True
+                    return ticket
+            raise
+
         row = connection.execute(
             "SELECT * FROM support_tickets WHERE rowid = ?",
             (cursor.lastrowid,),
@@ -479,7 +541,9 @@ def create_support_ticket(
 
     if row is None:  # pragma: no cover - defensive
         raise RuntimeError("Ticket was inserted but could not be read back")
-    return _decorate_ticket(row)
+    ticket = _decorate_ticket(row)
+    ticket["idempotent_replay"] = False
+    return ticket
 
 
 def get_database_summary(db_path: str | Path | None = None) -> dict[str, int]:

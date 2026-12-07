@@ -138,6 +138,48 @@ def test_direct_legacy_db() -> dict[str, str]:
         if created_id:
             delete_ticket(created_id)
 
+    # Phase 3: idempotency key must return the original ticket and never
+    # insert a second row.
+    baseline = legacy_db.get_database_summary().get("tickets", 0)
+    idem_key = f"phase1-idem-{uuid.uuid4().hex[:12]}"
+    idem_subject = f"Phase1 idempotency {uuid.uuid4().hex[:8]}"
+    first = run_sync(
+        "Direct idempotent create (first call)",
+        lambda: legacy_db.create_support_ticket(
+            "user_001",
+            subject=idem_subject,
+            priority="medium",
+            idempotency_key=idem_key,
+        ),
+    )
+    second = run_sync(
+        "Direct idempotent create (replay)",
+        lambda: legacy_db.create_support_ticket(
+            "user_001",
+            subject=idem_subject,
+            priority="medium",
+            idempotency_key=idem_key,
+        ),
+    )
+    first_id = str(first.get("ticket_id", "")) if isinstance(first, dict) else ""
+    second_id = str(second.get("ticket_id", "")) if isinstance(second, dict) else ""
+    record(
+        "Idempotency key returns existing ticket",
+        bool(first_id)
+        and first_id == second_id
+        and isinstance(second, dict)
+        and second.get("idempotent_replay") is True,
+        f"first={first_id} second={second_id}",
+    )
+    after = legacy_db.get_database_summary().get("tickets", 0)
+    record(
+        "Idempotency prevents duplicate row",
+        after == baseline + 1,
+        f"before={baseline} after={after}",
+    )
+    if first_id:
+        delete_ticket(first_id)
+
     return {"created_id": created_id}
 
 
@@ -188,13 +230,15 @@ async def test_mcp_server() -> dict[str, str]:
             )
 
             subject = f"Phase1 MCP smoke {uuid.uuid4().hex[:8]}"
+            mcp_key = f"phase1-mcp-{uuid.uuid4().hex[:12]}"
+            create_arguments = {
+                "speaker_id": "user_001",
+                "subject": subject,
+                "priority": "urgent",
+                "idempotency_key": mcp_key,
+            }
             created = await client.call_tool_json(
-                "create_support_ticket",
-                {
-                    "speaker_id": "user_001",
-                    "subject": subject,
-                    "priority": "urgent",
-                },
+                "create_support_ticket", create_arguments
             )
             if isinstance(created, dict):
                 created_id = str(created.get("ticket_id", ""))
@@ -204,6 +248,17 @@ async def test_mcp_server() -> dict[str, str]:
                 and isinstance(created, dict)
                 and created.get("status") == "open",
                 f"ticket_id={created_id}",
+            )
+
+            replay = await client.call_tool_json(
+                "create_support_ticket", create_arguments
+            )
+            record(
+                "MCP idempotency returns existing ticket",
+                isinstance(replay, dict)
+                and replay.get("ticket_id") == created_id
+                and replay.get("idempotent_replay") is True,
+                f"ticket_id={replay.get('ticket_id') if isinstance(replay, dict) else None}",
             )
 
             if created_id:
@@ -274,6 +329,11 @@ def test_fastapi_schema() -> None:
             and request.session_id is None,
             "query/speaker_id/session_id OK",
         )
+        record(
+            "AskTextRequest write defaults",
+            request.confirm_action is False and request.idempotency_key is None,
+            "confirm_action=False idempotency_key=None",
+        )
     except Exception as exc:
         record("AskTextRequest accepts JSON fields", False, str(exc))
 
@@ -341,6 +401,28 @@ def test_fastapi_schema() -> None:
         )
     except Exception as exc:
         record("OpenAPI exposes POST /ask", False, str(exc))
+
+    # Phase 3: the browser frontend runs on Vite's dev origin.
+    try:
+        from fastapi.testclient import TestClient
+
+        client = TestClient(app)
+        preflight = client.options(
+            "/ask-text",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        allowed_origin = preflight.headers.get("access-control-allow-origin")
+        record(
+            "CORS allows Vite dev origin",
+            preflight.status_code in (200, 204)
+            and allowed_origin == "http://localhost:5173",
+            f"status={preflight.status_code} origin={allowed_origin}",
+        )
+    except Exception as exc:
+        record("CORS allows Vite dev origin", False, str(exc))
 
 
 async def main() -> int:

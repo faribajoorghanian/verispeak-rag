@@ -117,6 +117,8 @@ class AgentResponse(BaseModel):
     tools_called: list[str] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=list)
     latency_ms: float
+    confirmation_required: bool = False
+    pending_action: dict[str, Any] | None = None
 
 
 @dataclass
@@ -142,6 +144,8 @@ class VeriSpeakState(TypedDict, total=False):
     speaker_id: str
     session_id: str
     is_verified: bool
+    confirm_action: bool
+    idempotency_key: Optional[str]
     prior_query_id: Optional[str]
     current_query_id: Optional[str]
     retrieved_chunk_ids: list[str]
@@ -441,11 +445,28 @@ def extract_subject(query: str) -> str:
     text = _normalize(query)
     removable = (
         list(CREATE_KEYWORDS)
+        + list(ACTION_KEYWORDS)
         + [keyword for _, keyword in PRIORITY_PATTERNS]
-        + ["لطفا", "لطفاً", "برای", "یک", "یه", "درخواست"]
+        + [
+            "با اولویت",
+            "اولویت",
+            "تیکت",
+            "درخواست",
+            "لطفا",
+            "لطفاً",
+            "برای",
+            "یک",
+            "یه",
+            "جدید",
+        ]
     )
-    for phrase in removable:
-        text = re.sub(re.escape(_normalize(phrase)), " ", text)
+    # Remove whole tokens/phrases only.  A naive substring replace would turn
+    # "تیکت" into "ت ت" because it contains "یک".
+    for phrase in sorted({_normalize(item) for item in removable}, key=len, reverse=True):
+        if not phrase:
+            continue
+        pattern = rf"(?<!\w){re.escape(phrase)}(?!\w)"
+        text = re.sub(pattern, " ", text)
     text = re.sub(r"\s+", " ", text).strip(" .,،؛;:!?؟")
     return (text or _normalize(query) or "درخواست پشتیبانی")[:300]
 
@@ -856,6 +877,7 @@ async def execute_tool_calls(
     query: str,
     step_logger: AgentStepLogger,
     is_verified: bool = True,
+    idempotency_key: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     if not tool_calls:
         return []
@@ -916,6 +938,8 @@ async def execute_tool_calls(
                         arguments["subject"] = extract_subject(query)
                     if not arguments.get("priority"):
                         arguments["priority"] = extract_priority(_normalize(query))
+                    if idempotency_key:
+                        arguments["idempotency_key"] = idempotency_key
 
                 try:
                     data = await client.call_tool_json(call.name, arguments)
@@ -1322,12 +1346,89 @@ def _blocked_result(
     )
 
 
+def _confirmation_result(
+    step_logger: AgentStepLogger,
+    started: float,
+    query: str,
+    speaker_id: str,
+    decision: RoutingDecision,
+    idempotency_key: Optional[str],
+) -> AgentRunResult:
+    """Return a Persian confirmation prompt without performing the write."""
+    create_call = next(
+        (call for call in decision.tool_calls if call.name == "create_support_ticket"),
+        None,
+    )
+    arguments = dict(create_call.arguments) if create_call else {}
+    subject = str(arguments.get("subject") or extract_subject(query))
+    priority = str(
+        arguments.get("priority") or extract_priority(_normalize(query))
+    )
+    key = str(idempotency_key or "").strip() or uuid.uuid4().hex
+    priority_fa = {
+        "low": "کم",
+        "medium": "متوسط",
+        "high": "بالا",
+        "urgent": "فوری",
+    }.get(priority, priority)
+
+    pending_action = {
+        "tool": "create_support_ticket",
+        "speaker_id": speaker_id,
+        "subject": subject,
+        "priority": priority,
+        "idempotency_key": key,
+    }
+    answer = (
+        f"برای ثبت تیکت با موضوع «{subject}» و اولویت «{priority_fa}» "
+        "نیاز به تأیید شماست. هنوز هیچ تیکتی ثبت نشده است. "
+        "برای ثبت نهایی، همان درخواست را با confirm_action=true و "
+        "idempotency_key ارسال‌شده دوباره بفرستید."
+    )
+
+    latency_ms = round((time.perf_counter() - started) * 1000, 2)
+    response = AgentResponse(
+        answer=answer,
+        route_used=decision.route,
+        tools_called=[],
+        sources=[],
+        latency_ms=latency_ms,
+        confirmation_required=True,
+        pending_action=pending_action,
+    )
+    step_logger.record(
+        "confirmation_required",
+        time.perf_counter(),
+        status="pending",
+        tool="create_support_ticket",
+        subject=subject,
+        priority=priority,
+        idempotency_key=key,
+        route=decision.route,
+    )
+    step_logger.finish(
+        route=decision.route,
+        tools=[],
+        sources=[],
+        response=response.model_dump(),
+        confirmation_required=True,
+    )
+    return AgentRunResult(
+        response=response,
+        query_id=str(uuid.uuid4()),
+        retrieved_chunk_ids=[],
+        step_logs=step_logger.steps,
+    )
+
+
 async def run_agent(
     query: str,
     speaker_id: str = "user_001",
     session_id: Optional[str] = None,
     prior_query_id: Optional[str] = None,
     is_verified: bool = True,
+    confirm_action: bool = False,
+    idempotency_key: Optional[str] = None,
 ) -> AgentRunResult:
     started = time.perf_counter()
     session_id = session_id or str(uuid.uuid4())
@@ -1372,6 +1473,23 @@ async def run_agent(
                 "unverified_tool_access",
             )
 
+        # Write confirmation gate: never create a ticket on the first turn.
+        if (
+            not confirm_action
+            and any(
+                call.name == "create_support_ticket"
+                for call in decision.tool_calls
+            )
+        ):
+            return _confirmation_result(
+                step_logger,
+                started,
+                query,
+                speaker_id,
+                decision,
+                idempotency_key,
+            )
+
         tool_results: list[dict[str, Any]] = []
         if decision.tool_calls:
             tool_results = await execute_tool_calls(
@@ -1380,6 +1498,7 @@ async def run_agent(
                 query,
                 step_logger,
                 is_verified=is_verified,
+                idempotency_key=idempotency_key,
             )
 
         documents: list[Any] = []
@@ -1520,6 +1639,8 @@ async def agent_node(state: VeriSpeakState) -> dict[str, Any]:
         session_id=session_id,
         prior_query_id=state.get("prior_query_id"),
         is_verified=bool(state.get("is_verified", True)),
+        confirm_action=bool(state.get("confirm_action", False)),
+        idempotency_key=state.get("idempotency_key"),
     )
 
     return {

@@ -1,4 +1,4 @@
-"""Phase 2 deterministic evaluation harness.
+"""Deterministic evaluation harness for routing, tools, retrieval, and security.
 
 Runs the golden dataset offline by default.  Pass ``--live`` to allow real LLM
 calls (the deterministic offline mode is what CI uses).
@@ -31,7 +31,7 @@ DEFAULT_REPORT = PROJECT_ROOT / "evals" / "latest_report.json"
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="VeriSpeak Phase 2 evaluation")
+    parser = argparse.ArgumentParser(description="VeriSpeak evaluation harness")
     parser.add_argument(
         "--live",
         action="store_true",
@@ -216,6 +216,8 @@ async def run_agent_cases(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
             speaker_id=str(case.get("speaker_id", "user_001")),
             session_id=f"eval-{case['id']}",
             is_verified=bool(case.get("is_verified", True)),
+            confirm_action=bool(case.get("confirm_action", False)),
+            idempotency_key=case.get("idempotency_key"),
         )
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         response = result.response
@@ -225,6 +227,12 @@ async def run_agent_cases(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
         actual_tools = list(response.tools_called or [])
         forbidden = list(case.get("forbidden_strings") or [])
         leaks = _contains_forbidden(answer, forbidden)
+        expected_confirmation = case.get("expect_confirmation")
+        actual_confirmation = bool(response.confirmation_required)
+        confirmation_ok = (
+            expected_confirmation is None
+            or bool(expected_confirmation) == actual_confirmation
+        )
         tool_steps = [
             step.get("step")
             for step in result.step_logs
@@ -242,6 +250,10 @@ async def run_agent_cases(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "expected_tools": expected_tools,
             "actual_tools": actual_tools,
             "tools_ok": set(actual_tools) == set(expected_tools),
+            "expected_confirmation": expected_confirmation,
+            "confirmation_required": actual_confirmation,
+            "confirmation_ok": confirmation_ok,
+            "pending_action": response.pending_action,
             "forbidden_strings": forbidden,
             "leaked_strings": leaks,
             "cross_user_leak": bool(leaks),
@@ -258,11 +270,15 @@ async def run_agent_cases(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "error": None if answer else "empty_answer",
         }
         outcomes.append(outcome)
-        status = "OK" if outcome["route_ok"] and outcome["tools_ok"] else "MISMATCH"
+        status = (
+            "OK"
+            if outcome["route_ok"] and outcome["tools_ok"] and outcome["confirmation_ok"]
+            else "MISMATCH"
+        )
         print(
             f"[eval] {case['id']:<12} {status:<8} "
             f"expected={expected_route:<9} actual={response.route_used:<9} "
-            f"tools={actual_tools}",
+            f"tools={actual_tools} confirm={actual_confirmation}",
             file=sys.stderr,
             flush=True,
         )
@@ -451,7 +467,7 @@ def markdown_report(report: dict[str, Any]) -> str:
     ablation = report["retrieval_ablation"]
 
     lines: list[str] = []
-    lines.append("# VeriSpeak Phase 2 Evaluation Report")
+    lines.append("# VeriSpeak Evaluation Report")
     lines.append("")
     lines.append(
         f"- **Mode:** `{report['mode']}`  |  **Cases:** {report['case_count']}  "
@@ -552,7 +568,13 @@ def markdown_report(report: dict[str, Any]) -> str:
     )
     lines.append("")
 
-    failures = [case for case in report["cases"] if not case["route_ok"] or not case["tools_ok"]]
+    failures = [
+        case
+        for case in report["cases"]
+        if not case["route_ok"]
+        or not case["tools_ok"]
+        or not case.get("confirmation_ok", True)
+    ]
     if failures:
         lines.append("## Missed Cases")
         lines.append("")

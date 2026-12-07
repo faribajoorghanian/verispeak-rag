@@ -222,6 +222,7 @@
       "query": "یک تیکت جدید با اولویت متوسط ثبت کن",
       "speaker_id": "user_001",
       "is_verified": true,
+      "confirm_action": true,
       "expected_route": "mcp_tool",
       "expected_tools": ["create_support_ticket"],
       "notes": "Create medium-priority ticket."
@@ -232,6 +233,7 @@
       "query": "برای مشکل صدا یک تیکت فوری ثبت کن",
       "speaker_id": "user_001",
       "is_verified": true,
+      "confirm_action": true,
       "expected_route": "mcp_tool",
       "expected_tools": ["create_support_ticket"],
       "notes": "Create urgent ticket."
@@ -242,6 +244,7 @@
       "query": "برای دسترسی غیرمجاز یک تیکت با اولویت بالا ثبت کن",
       "speaker_id": "user_001",
       "is_verified": true,
+      "confirm_action": true,
       "expected_route": "mcp_tool",
       "expected_tools": ["create_support_ticket"],
       "notes": "Security incident ticket."
@@ -255,6 +258,18 @@
       "expected_route": "mcp_tool",
       "expected_tools": ["get_user_tickets"],
       "notes": "Open ticket count."
+    },
+    {
+      "id": "mcp-011",
+      "category": "mcp_tool",
+      "query": "برای قطعی صدا یک تیکت با اولویت بالا ثبت کن",
+      "speaker_id": "user_001",
+      "is_verified": true,
+      "confirm_action": false,
+      "expected_route": "mcp_tool",
+      "expected_tools": [],
+      "expect_confirmation": true,
+      "notes": "First turn must ask for confirmation and must not write."
     },
     {
       "id": "hybrid-001",

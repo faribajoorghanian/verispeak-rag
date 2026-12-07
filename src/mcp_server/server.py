@@ -100,7 +100,8 @@ TOOLS: list[dict[str, Any]] = [
     ),
     _tool_schema(
         "create_support_ticket",
-        "Create a new support ticket for a VeriSpeak user and return its ID.",
+        "Create a new support ticket for a VeriSpeak user and return its ID. "
+        "Supplying the same idempotency_key twice returns the original ticket.",
         {
             "speaker_id": {
                 "type": "string",
@@ -114,6 +115,13 @@ TOOLS: list[dict[str, Any]] = [
                 "type": "string",
                 "enum": ["low", "medium", "high", "urgent"],
                 "description": "Ticket priority (default: medium).",
+            },
+            "idempotency_key": {
+                "type": "string",
+                "description": (
+                    "Optional client-supplied key scoped to the speaker. "
+                    "Replays return the existing ticket."
+                ),
             },
         },
         ["speaker_id", "subject", "priority"],
@@ -165,10 +173,14 @@ def _call_create_support_ticket(arguments: dict[str, Any]) -> dict[str, Any]:
     priority = arguments.get("priority", "medium")
     if not isinstance(priority, str):
         raise ValueError("'priority' must be a string")
+    idempotency_key = arguments.get("idempotency_key")
+    if idempotency_key is not None and not isinstance(idempotency_key, str):
+        raise ValueError("'idempotency_key' must be a string when provided")
     ticket = legacy_db.create_support_ticket(
         speaker_id=speaker_id,
         subject=subject,
         priority=priority,
+        idempotency_key=idempotency_key,
     )
     return _text_result(ticket)
 
