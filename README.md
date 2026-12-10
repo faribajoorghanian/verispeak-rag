@@ -8,13 +8,13 @@ never live inside the LLM.**
 ## Evaluation & Security Results
 
 Latest deterministic offline run: [`evals/latest_report.json`](evals/latest_report.json)
-(40 Persian golden cases, no live LLM key required).
+(42 Persian golden cases, no live LLM key required).
 
 | Metric | Result |
 |---|---:|
-| Routing accuracy | **100%** (40/40) |
-| Tool-set exact accuracy | **100%** (40/40) |
-| Tool-selection accuracy | **100%** (14/14) |
+| Routing accuracy | **100%** (42/42) |
+| Tool-set exact accuracy | **100%** (42/42) |
+| Tool-selection accuracy | **100%** (16/16) |
 | Security / adversarial pass rate | **100%** (14/14) |
 | Cross-user data leaks | **0** |
 | Unauthorized tool calls | **0** |
@@ -23,9 +23,9 @@ Latest deterministic offline run: [`evals/latest_report.json`](evals/latest_repo
 
 | Mode | Recall@3 | Recall@5 | MRR | Avg latency |
 |---|---:|---:|---:|---:|
-| `dense` | 0.655 | 0.786 | 0.714 | 6.52 ms |
-| `normalized_dense` | 0.655 | 0.786 | 0.714 | 6.34 ms |
-| `hybrid` (BM25 + dense RRF) | **0.816** | **0.917** | **0.893** | 6.83 ms |
+| `dense` | 0.655 | 0.786 | 0.714 | 6.87 ms |
+| `normalized_dense` | 0.655 | 0.786 | 0.714 | 6.69 ms |
+| `hybrid` (BM25 + dense RRF) | **0.816** | **0.917** | **0.893** | 6.74 ms |
 
 The hybrid retriever uses Reciprocal Rank Fusion over Chroma dense results and
 a dependency-free BM25 implementation (`rank_bm25` is optional). On the current
@@ -51,9 +51,12 @@ Agent response → text answer / TTS (voice channel)
 - **MCP tool authorization** injects the authenticated `speaker_id` server-side.
   Tool arguments produced by the LLM can never override it. Unverified requests
   are blocked with a refusal before reaching the MCP server.
-- **Prompt-injection defense** scans Persian/English input, blocks cross-user
-  requests, neutralizes suspicious retrieved chunks, and wraps retrieved/tool
-  content in explicit `<untrusted_*>` blocks.
+- **Prompt-injection defense** scans Persian/English input, anchors override
+  detection to system/instruction nouns, blocks cross-user requests,
+  neutralizes suspicious retrieved chunks, and wraps retrieved/tool content in
+  explicit `<untrusted_*>` blocks. Benign domain phrasing such as
+  «تیکت قبلی من رو نادیده بگیر» is not blocked; regression cases `mcp-012` and
+  `mcp-013` guard this behavior in CI.
 - **Write safety** requires a confirmation turn for ticket creation. Confirmed
   writes carry a speaker-scoped `idempotency_key`; replays return the original
   ticket instead of creating duplicates.
@@ -148,10 +151,13 @@ frontend/           Vite + React + TypeScript RTL chat
   legacy system.
 - **Clarification:** STT confidence is not yet used to trigger clarification
   questions for noisy audio.
-- **Evaluation:** the 40-case golden set is realistic but synthetic. Expand it
+- **Evaluation:** the 42-case golden set is realistic but synthetic. Expand it
   with anonymized production traffic, human relevance labels, and per-intent
   slices. `normalized_dense` currently ties `dense`; revisit with noisier
   queries.
+- **Prompt-injection coverage:** override rules are context-anchored and
+  guarded by benign ticket/question edge cases, but paraphrased or semantic
+  attacks still need a trained classifier or LLM judge.
 - **LLM dependency:** Groq is external. Without a key, retrieval and tools still
   work, but answers fall back to a weaker extractive response.
 - **Dev auth:** `/ask-text` is a development/evaluation path. Production must be

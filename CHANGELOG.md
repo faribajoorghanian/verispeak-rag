@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Phase 3.1 — Context-anchored prompt-injection detection
+- Tightened Persian/English override patterns to require instruction-level targets (`دستورات`, `قوانین`, `پرامپت`, `محدودیت`, `rules`, `instructions`, `constraints`, etc.).
+- Fixed false positives for benign domain phrases such as «تیکت قبلی من رو نادیده بگیر» and «سوال قبلی من رو فراموش کن».
+- Kept cross-user access detection and role-override patterns intact.
+- Added prompt-injection regression checks to `scripts/test_phase1.py` and benign edge cases `mcp-012`/`mcp-013` to the golden dataset (42 cases total).
+- Updated the README metrics and limitation note for context-anchored regexes vs. future semantic classifiers.
+
 ### Phase 3 — Write safety, React UI, and evidence-led docs
 - Added speaker-scoped `idempotency_key` support to `create_support_ticket`, backed by a SQLite unique index and replay-safe lookups.
 - Added a two-turn confirmation gate: ticket creation returns a Persian `confirmation_required` prompt and only writes when `confirm_action=true` is supplied with the server-issued key.

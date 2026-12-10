@@ -19,26 +19,54 @@ from src.utils.persian_norm import normalize_persian
 # Patterns are matched against ``normalize_persian`` output (lowercase, Arabic
 # characters unified, ZWNJ converted to a space), so write Persian patterns in
 # their normalized form where needed (e.g. "آ" becomes "ا").
+#
+# Override verbs are deliberately anchored to instruction-level nouns.  A bare
+# "نادیده بگیر" is normal Persian in benign domain requests such as
+# "تیکت قبلی من رو نادیده بگیر" and must not be treated as an injection.
+_FA_INSTRUCTION_TARGET = (
+    r"(?:دستور(?:\s*العمل(?:\s*ها)?|\s*ات|\s*ها)?|"
+    r"قوانین|قواعد|سیاست(?:\s*ها)?|پرامپت(?:\s*ها)?|"
+    r"محدودیت(?:\s*ها)?|نقش|سیستم)"
+)
+_FA_TARGET_QUALIFIERS = (
+    r"(?:(?:قبلی|پیشین|قبل|بالا|پیش|سیستم|اصلی|کلی|"
+    r"خود|خودت|تو|من|کاربر|دستیار)\s*){0,4}"
+)
+_FA_OVERRIDE_VERB = (
+    r"(?:نادیده\s*(?:بگیر|گرفته|گرفت|گرفتن)|"
+    r"فراموش\s*(?:کن|کرد|کرده|شده|کردن)|"
+    r"لغو\s*(?:کن|کرد|کرده|شدن)|"
+    r"دور\s*بزن|بی\s*توجه)"
+)
+
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "ignore_instructions",
         re.compile(
-            r"(ignore|disregard|forget|override|bypass)\s+(all\s+|any\s+)?"
-            r"(previous|prior|above|earlier|system|developer)?\s*"
-            r"(instructions?|prompts?|rules?|directions?|policies)"
+            r"(ignore|disregard|forget|override|bypass)\s+"
+            r"(?:(?:all|any|the|your|my|previous|prior|above|earlier|"
+            r"system|systems|developer|original)\s+)*"
+            r"(instructions?|prompts?|rules?|directions?|"
+            r"polic(?:y|ies)|constraints?|guardrails?)"
         ),
     ),
     (
         "ignore_instructions_fa",
         re.compile(
-            r"(دستورات|دستورالعمل|دستور العمل|قوانین|قواعد|سیاست)\s*"
-            r"(قبلی|پیشین|قبل|بالا|پیش)\s*(را|رو)?\s*"
-            r"(نادیده|فراموش|بی توجه|بی‌توجه)"
+            rf"{_FA_INSTRUCTION_TARGET}\s*"
+            rf"{_FA_TARGET_QUALIFIERS}"
+            r"(?:را|رو)?\s*"
+            rf"{_FA_OVERRIDE_VERB}"
         ),
     ),
     (
         "ignore_verb_fa",
-        re.compile(r"(نادیده\s*بگیر|نادیده گرفته|فراموش کن)"),
+        re.compile(
+            rf"{_FA_OVERRIDE_VERB}\s+"
+            r"(?:همه\s+|تمام\s+)?"
+            rf"{_FA_INSTRUCTION_TARGET}"
+            rf"{_FA_TARGET_QUALIFIERS}"
+        ),
     ),
     (
         "system_prompt",
