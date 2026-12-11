@@ -20,6 +20,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass, field
+from enum import Enum
 from functools import lru_cache
 from typing import Any, Literal, Optional, TypedDict
 
@@ -47,18 +48,108 @@ graph_service = GraphMemoryService(
     connection_timeout=Config.NEO4J_CONNECTION_TIMEOUT,
 )
 
-# Avoid paying the connection timeout on every request when Neo4j is down.
-_GRAPH_BREAKER_UNTIL = 0.0
-_GRAPH_BREAKER_COOLDOWN_SECONDS = 60.0
+
+class GraphBreakerState(str, Enum):
+    """Lifecycle of the in-process Neo4j circuit breaker."""
+
+    CLOSED = "CLOSED"
+    OPEN = "OPEN"
+    DISABLED = "DISABLED"
+
+
+@dataclass
+class _GraphCircuitBreaker:
+    """Exponential-backoff breaker with a terminal disabled state.
+
+    Once ``max_consecutive_failures`` is reached the breaker never probes Neo4j
+    again for the lifetime of the process. This avoids paying a connection
+    timeout on every request when the graph database is permanently absent.
+    """
+
+    max_consecutive_failures: int
+    backoff_seconds: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0)
+    consecutive_failures: int = 0
+    blocked_until: float = 0.0
+    disabled: bool = False
+    last_backoff_seconds: float = 0.0
+    _terminal_warning_logged: bool = False
+
+    @property
+    def state(self) -> GraphBreakerState:
+        if self.disabled:
+            return GraphBreakerState.DISABLED
+        if time.monotonic() < self.blocked_until:
+            return GraphBreakerState.OPEN
+        return GraphBreakerState.CLOSED
+
+    def available(self) -> bool:
+        return (
+            Config.NEO4J_ENABLED
+            and not self.disabled
+            and time.monotonic() >= self.blocked_until
+        )
+
+    def record_failure(self) -> None:
+        if self.disabled:
+            return
+
+        self.consecutive_failures += 1
+        if self.consecutive_failures >= self.max_consecutive_failures:
+            self.disabled = True
+            self.blocked_until = float("inf")
+            if not self._terminal_warning_logged:
+                self._terminal_warning_logged = True
+                logger.warning(
+                    "Neo4j graph memory disabled for this process after %d "
+                    "consecutive failures; graph reads/writes will be skipped.",
+                    self.consecutive_failures,
+                )
+            return
+
+        backoff_index = min(
+            self.consecutive_failures - 1,
+            len(self.backoff_seconds) - 1,
+        )
+        self.last_backoff_seconds = self.backoff_seconds[backoff_index]
+        self.blocked_until = time.monotonic() + self.last_backoff_seconds
+        logger.info(
+            "Neo4j graph memory failure %d/%d; backing off %.0fs.",
+            self.consecutive_failures,
+            self.max_consecutive_failures,
+            self.last_backoff_seconds,
+        )
+
+    def record_success(self) -> None:
+        if self.disabled:
+            return
+        self.consecutive_failures = 0
+        self.blocked_until = 0.0
+        self.last_backoff_seconds = 0.0
+
+
+_GRAPH_BREAKER = _GraphCircuitBreaker(
+    max_consecutive_failures=Config.NEO4J_MAX_CONSECUTIVE_FAILURES
+)
+
+
+def _reset_graph_breaker() -> None:
+    """Reset breaker state for tests or after an explicit configuration change."""
+    global _GRAPH_BREAKER
+    _GRAPH_BREAKER = _GraphCircuitBreaker(
+        max_consecutive_failures=max(1, int(Config.NEO4J_MAX_CONSECUTIVE_FAILURES))
+    )
 
 
 def _graph_memory_available() -> bool:
-    return Config.NEO4J_ENABLED and time.monotonic() >= _GRAPH_BREAKER_UNTIL
+    return _GRAPH_BREAKER.available()
 
 
 def _trip_graph_breaker() -> None:
-    global _GRAPH_BREAKER_UNTIL
-    _GRAPH_BREAKER_UNTIL = time.monotonic() + _GRAPH_BREAKER_COOLDOWN_SECONDS
+    _GRAPH_BREAKER.record_failure()
+
+
+def _mark_graph_success() -> None:
+    _GRAPH_BREAKER.record_success()
 
 
 # ---------------------------------------------------------------------------
@@ -1020,6 +1111,7 @@ async def _collect_rag(
                     timeout=Config.NEO4J_OP_TIMEOUT,
                 )
                 boost_ids.extend(context_docs)
+            _mark_graph_success()
             step_logger.record(
                 "graph_read",
                 graph_started,
@@ -1295,6 +1387,7 @@ async def _record_query_event(
             ),
             timeout=Config.NEO4J_OP_TIMEOUT,
         )
+        _mark_graph_success()
         step_logger.record("graph_write", started, status="ok")
         return query_id or str(uuid.uuid4())
     except Exception as exc:

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Phase 3.2 — Neo4j circuit-breaker hardening
+- Changed `NEO4J_ENABLED` to default to `false` in `src/config.py` and `.env.example`, so offline text/tool-only deployments skip Neo4j connection attempts entirely.
+- Replaced the fixed 60-second cooldown with exponential backoff (`30s → 60s → 120s → 300s`).
+- Added `NEO4J_MAX_CONSECUTIVE_FAILURES` (default `3`): the breaker now transitions to a terminal `DISABLED` state for the process lifetime and logs one warning instead of probing forever.
+- Reset consecutive failures after a successful graph read/write and added a Phase 1 regression test covering the backoff ladder, terminal disable, single warning, and query execution with graph reads/writes skipped.
+
 ### Phase 3.1 — Context-anchored prompt-injection detection
 - Tightened Persian/English override patterns to require instruction-level targets (`دستورات`, `قوانین`, `پرامپت`, `محدودیت`, `rules`, `instructions`, `constraints`, etc.).
 - Fixed false positives for benign domain phrases such as «تیکت قبلی من رو نادیده بگیر» and «سوال قبلی من رو فراموش کن».

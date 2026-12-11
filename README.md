@@ -74,7 +74,10 @@ Agent response → text answer / TTS (voice channel)
 - **Frontend:** minimal RTL React + TypeScript chat with a debug mode for
   route/tool/source/latency badges.
 - **Observability:** structured JSON logs and optional Langfuse tracing when
-  configured. Neo4j graph memory is optional and circuit-broken.
+  configured. Neo4j graph memory is opt-in (`NEO4J_ENABLED=false` by default);
+  when enabled, failures back off 30s → 60s → 120s → 300s and the breaker
+  terminally disables after 3 consecutive failures so offline mode avoids
+  per-request connection timeouts.
 
 ## Quick Start
 
@@ -88,6 +91,11 @@ uvicorn src.api.server:app --reload --port 8000
 ```
 
 The SQLite legacy database is created and seeded on first use.
+
+Neo4j graph memory is disabled by default. Set `NEO4J_ENABLED=true` and provide
+`NEO4J_URI`/credentials only when a graph database is available; failed probes
+use exponential backoff and permanently disable graph memory for the process
+after `NEO4J_MAX_CONSECUTIVE_FAILURES` (default 3) failures.
 
 ### Frontend
 

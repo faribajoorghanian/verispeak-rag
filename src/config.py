@@ -49,7 +49,7 @@ class Config:
     NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
     NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
     NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "your_password")
-    NEO4J_ENABLED = os.getenv("NEO4J_ENABLED", "true").strip().lower() in {
+    NEO4J_ENABLED = os.getenv("NEO4J_ENABLED", "false").strip().lower() in {
         "1",
         "true",
         "yes",
@@ -57,6 +57,9 @@ class Config:
     }
     NEO4J_CONNECTION_TIMEOUT = float(os.getenv("NEO4J_CONNECTION_TIMEOUT", "2.0"))
     NEO4J_OP_TIMEOUT = float(os.getenv("NEO4J_OP_TIMEOUT", "2.0"))
+    NEO4J_MAX_CONSECUTIVE_FAILURES = max(
+        1, int(os.getenv("NEO4J_MAX_CONSECUTIVE_FAILURES", "3"))
+    )
 
     # Paths -----------------------------------------------------------------
     PROJECT_ROOT = PROJECT_ROOT
