@@ -920,6 +920,40 @@ def revoke_device(
         connection.close()
 
 
+def erase_user_account(
+    speaker_id: str,
+    db_path: str | Path | None = None,
+) -> dict[str, int]:
+    """Delete the account, trusted devices, tickets, and biometric blob."""
+    speaker_id = str(speaker_id or "").strip()
+    if not speaker_id:
+        raise ValueError("speaker_id is required")
+
+    connection = _connect(db_path)
+    try:
+        trusted_deleted = connection.execute(
+            "DELETE FROM trusted_devices WHERE speaker_id = ?",
+            (speaker_id,),
+        ).rowcount
+        tickets_deleted = connection.execute(
+            "DELETE FROM support_tickets WHERE speaker_id = ?",
+            (speaker_id,),
+        ).rowcount
+        users_deleted = connection.execute(
+            "DELETE FROM user_accounts WHERE speaker_id = ?",
+            (speaker_id,),
+        ).rowcount
+        connection.commit()
+    finally:
+        connection.close()
+
+    return {
+        "users_deleted": int(users_deleted),
+        "trusted_devices_deleted": int(trusted_deleted),
+        "tickets_deleted": int(tickets_deleted),
+    }
+
+
 def delete_user(
     speaker_id: str,
     db_path: str | Path | None = None,

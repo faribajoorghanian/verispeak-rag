@@ -266,6 +266,16 @@ select {
   line-height: 1.6;
 }
 
+.auth-notice {
+  border: 1px solid #b7d7d2;
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .auth-submit {
   border: 0;
   border-radius: 11px;
@@ -341,6 +351,51 @@ select {
 
 .logout-button:hover {
   background: #edf2f8;
+}
+
+.delete-account-button {
+  border: 0;
+  background: transparent;
+  color: #9a3412;
+  font-size: 11px;
+  padding: 6px 4px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.delete-account-button:hover {
+  color: var(--danger);
+}
+
+.delete-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid #f2c7c3;
+  border-radius: 10px;
+  background: #fff7f6;
+  font-size: 11px;
+  color: #7f1d1d;
+}
+
+.delete-confirm button {
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 11px;
+  color: white;
+  background: var(--danger);
+}
+
+.delete-confirm button.secondary {
+  background: #e9eef5;
+  color: var(--ink);
+}
+
+.delete-confirm button:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .chat {

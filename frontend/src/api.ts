@@ -1,4 +1,5 @@
 import type {
+  AccountDeletionResponse,
   AskTextRequest,
   AskTextResponse,
   AuthSession,
@@ -89,6 +90,16 @@ export async function logout(token: string): Promise<void> {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` }
   });
+}
+
+export async function deleteAccount(
+  token: string
+): Promise<AccountDeletionResponse> {
+  const response = await fetch(`${API_BASE}/auth/account`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  return parseResponse<AccountDeletionResponse>(response);
 }
 
 export async function askText(

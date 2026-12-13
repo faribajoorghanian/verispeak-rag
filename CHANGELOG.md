@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Phase 4.1 — Account and biometric data erasure
+- Added authenticated `DELETE /auth/account` with immediate session revocation.
+- Erasure removes the user row (including password/PIN hashes and voice
+  embedding), trusted devices, local support-ticket rows, optional per-speaker
+  voice artifacts, and performs best-effort Neo4j speaker-history deletion.
+- Added a confirmation control in the authenticated frontend session bar and a
+  return-to-login confirmation message.
+- Added Phase 1 tests for unauthenticated rejection, credential/embedding
+  removal, trusted-device cleanup, artifact removal, session invalidation, and
+  old-credential login rejection.
+- Updated the README roadmap for PostgreSQL/Alembic backups and biometric
+  privacy requirements.
+
 ### Phase 4 — Multi-modal auth and device-bound sessions
 - Added voice + password + strict four-digit PIN enrollment and login flows.
 - Added salted PBKDF2-HMAC-SHA256 password/PIN hashing with constant-time

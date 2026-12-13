@@ -46,6 +46,15 @@ export interface AuthStatus {
   expires_at: number;
 }
 
+export interface AccountDeletionResponse {
+  status: string;
+  speaker_id: string;
+  message: string;
+  deleted: Record<string, number>;
+  voice_files_deleted: number;
+  graph_data_deleted: boolean;
+}
+
 export interface LoginPasswordRequest {
   speaker_id: string;
   password: string;

@@ -149,6 +149,19 @@ def revoke_session(token: str | None) -> None:
         _SESSIONS.pop(token, None)
 
 
+def revoke_sessions_for_speaker(speaker_id: str) -> int:
+    """Invalidate every active session for a speaker and return the count."""
+    speaker_id = str(speaker_id or "")
+    tokens = [
+        token
+        for token, session in _SESSIONS.items()
+        if session.speaker_id == speaker_id
+    ]
+    for token in tokens:
+        _SESSIONS.pop(token, None)
+    return len(tokens)
+
+
 def clear_sessions() -> None:
     """Clear all sessions (test helper)."""
     _SESSIONS.clear()

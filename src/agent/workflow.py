@@ -3,7 +3,7 @@
 The graph supports two entry modes:
 
 * ``voice``: speaker verification -> ASR -> agent -> TTS
-* ``text``:  agent only (used by ``POST /ask-text`` for development/evaluation)
+* ``text``:  agent only (used by authenticated ``POST /ask-text``)
 
 Heavy speech dependencies are imported lazily so text mode never loads
 SpeechBrain, Whisper, or ONNX Runtime.
@@ -149,6 +149,27 @@ def _trip_graph_breaker() -> None:
 
 def _mark_graph_success() -> None:
     _GRAPH_BREAKER.record_success()
+
+
+async def erase_speaker_graph_data(speaker_id: str) -> dict[str, int] | None:
+    """Best-effort Neo4j erasure for one speaker, respecting the breaker."""
+    if not _graph_memory_available():
+        return None
+    try:
+        counters = await asyncio.wait_for(
+            graph_service.delete_speaker_data(speaker_id),
+            timeout=Config.NEO4J_OP_TIMEOUT,
+        )
+        _mark_graph_success()
+        return counters
+    except Exception as exc:  # pragma: no cover - depends on external Neo4j
+        logger.warning(
+            "Neo4j speaker erasure failed (%s); local account deletion "
+            "continues.",
+            type(exc).__name__,
+        )
+        _trip_graph_breaker()
+        return None
 
 
 # ---------------------------------------------------------------------------

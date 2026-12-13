@@ -7,6 +7,7 @@ Covers:
 4. MCP server discovery/tool calls through the async client.
 5. FastAPI /ask-text schema import + OpenAPI generation.
 6. Multi-modal enrollment and device-bound authentication.
+7. Authenticated account and biometric-data erasure.
 
 Run with the project conda interpreter:
     C:\\Users\\FARIBA\\anaconda3\\envs\\verispeak\\python.exe scripts/test_phase1.py
@@ -749,6 +750,150 @@ def test_authentication() -> None:
             record("Authentication cleanup", False, str(exc))
 
 
+def test_account_deletion() -> None:
+    """Verify authenticated erasure removes credentials and invalidates access."""
+    try:
+        from fastapi.testclient import TestClient
+
+        from src.api import server
+        from src.config import ENROLLMENT_AUDIO
+        from src.mcp_server import legacy_db
+    except Exception as exc:
+        record("Account deletion imports", False, f"{type(exc).__name__}: {exc}")
+        return
+
+    client = TestClient(server.app)
+    original_extract = server.extract_voice_embedding
+    test_vector = [0.5, 0.25, 0.125, 0.0625]
+    speaker_id = f"erase_test_{uuid.uuid4().hex[:8]}"
+    device_id = f"erase-device-{uuid.uuid4().hex[:12]}"
+    artifact = ENROLLMENT_AUDIO.parent / f"{speaker_id}.wav"
+
+    server.extract_voice_embedding = lambda _path: list(test_vector)
+    try:
+        guest_delete = client.delete("/auth/account")
+        record(
+            "Unauthenticated account deletion rejected",
+            guest_delete.status_code == 401
+            and "وارد شوید" in guest_delete.json().get("detail", ""),
+            f"status={guest_delete.status_code}",
+        )
+
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_bytes(b"per-speaker voice artifact")
+        record(
+            "Deletion test voice artifact created",
+            artifact.exists(),
+            f"artifact={artifact.name}",
+        )
+
+        enrollment = client.post(
+            "/auth/enroll",
+            data={
+                "speaker_id": speaker_id,
+                "password": "erase-pass",
+                "pin": "1357",
+            },
+            files={"voice_sample": ("erase.wav", b"fake", "audio/wav")},
+        )
+        token = enrollment.json().get("access_token")
+        record(
+            "Deletion test user enrolled",
+            enrollment.status_code == 200
+            and legacy_db.get_user_auth(speaker_id) is not None,
+            f"status={enrollment.status_code}",
+        )
+
+        password_login = client.post(
+            "/auth/login-password",
+            json={
+                "speaker_id": speaker_id,
+                "password": "erase-pass",
+                "device_id": device_id,
+            },
+        )
+        record(
+            "Deletion test device trusted",
+            password_login.status_code == 200
+            and legacy_db.get_trusted_device(device_id, speaker_id) is not None,
+            f"status={password_login.status_code}",
+        )
+
+        deleted = client.delete(
+            "/auth/account",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        payload = deleted.json() if deleted.content else {}
+        record(
+            "Authenticated account deletion succeeds",
+            deleted.status_code == 200
+            and payload.get("speaker_id") == speaker_id
+            and "حذف" in str(payload.get("message", "")),
+            f"status={deleted.status_code}",
+        )
+
+        record(
+            "Deletion removes credentials and voice embedding",
+            legacy_db.get_user_auth(speaker_id) is None,
+            "user_accounts row removed",
+        )
+        record(
+            "Deletion removes trusted devices",
+            legacy_db.get_trusted_device(device_id, speaker_id) is None,
+            "trusted_devices row removed",
+        )
+        record(
+            "Deletion removes per-speaker voice artifact",
+            not artifact.exists(),
+            f"artifact={artifact.name}",
+        )
+
+        stale_session = client.get(
+            "/auth/session",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        record(
+            "Deletion invalidates the active session",
+            stale_session.status_code == 401,
+            f"status={stale_session.status_code}",
+        )
+
+        old_login = client.post(
+            "/auth/login-password",
+            json={
+                "speaker_id": speaker_id,
+                "password": "erase-pass",
+                "device_id": device_id,
+            },
+        )
+        record(
+            "Deletion prevents login with old credentials",
+            old_login.status_code == 401,
+            f"status={old_login.status_code}",
+        )
+        record(
+            "Deletion preserves demo users",
+            legacy_db.get_user_auth("user_001") is not None
+            and legacy_db.get_user_auth("user_002") is not None,
+            "isolated test user erased",
+        )
+    except Exception as exc:
+        record(
+            "Account deletion flow behavior",
+            False,
+            f"{type(exc).__name__}: {exc}",
+        )
+        traceback.print_exc()
+    finally:
+        server.extract_voice_embedding = original_extract
+        artifact.unlink(missing_ok=True)
+        try:
+            legacy_db.revoke_device(device_id, speaker_id)
+            legacy_db.delete_user(speaker_id)
+        except Exception as exc:
+            record("Account deletion cleanup", False, str(exc))
+
+
 def test_fastapi_schema() -> None:
     try:
         from src.api.server import (  # noqa: F401
@@ -894,6 +1039,8 @@ async def main() -> int:
     test_fastapi_schema()
     print()
     test_authentication()
+    print()
+    test_account_deletion()
 
     passed = sum(1 for _, ok, _ in results if ok)
     failed = len(results) - passed

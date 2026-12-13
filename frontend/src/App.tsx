@@ -4,6 +4,7 @@ import {
   ApiError,
   apiBaseUrl,
   askText,
+  deleteAccount,
   enroll,
   getSession,
   loginPassword,
@@ -121,6 +122,7 @@ export default function App() {
   const [pin, setPin] = useState("");
   const [voiceFile, setVoiceFile] = useState<File | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
 
   const [sessionId, setSessionId] = useState<string>(createId);
@@ -129,6 +131,8 @@ export default function App() {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   useEffect(() => {
     const stored = sessionStorage.getItem(TOKEN_STORAGE_KEY);
@@ -169,20 +173,24 @@ export default function App() {
     sessionStorage.setItem(TOKEN_STORAGE_KEY, nextAuth.access_token);
     setAuth(nextAuth);
     setAuthError(null);
+    setAuthNotice(null);
     setPassword("");
     setPin("");
     setVoiceFile(null);
     setMessages([]);
     setError(null);
+    setConfirmDelete(false);
     setSessionId(createId());
   }
 
   function clearAuthentication(): void {
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     setAuth(null);
+    setAuthView("login");
     setMessages([]);
     setInput("");
     setError(null);
+    setConfirmDelete(false);
   }
 
   async function handleLogout(): Promise<void> {
@@ -193,12 +201,38 @@ export default function App() {
     }
   }
 
+  async function handleDeleteAccount(): Promise<void> {
+    if (!auth || deletingAccount) {
+      return;
+    }
+    setDeletingAccount(true);
+    setError(null);
+    try {
+      const result = await deleteAccount(auth.access_token);
+      clearAuthentication();
+      setAuthNotice(result.message);
+    } catch (caught) {
+      const message =
+        caught instanceof Error ? caught.message : "حذف حساب کاربری انجام نشد.";
+      if (caught instanceof ApiError && caught.status === 401) {
+        clearAuthentication();
+        setAuthError(message);
+      } else {
+        setError(message);
+      }
+    } finally {
+      setDeletingAccount(false);
+      setConfirmDelete(false);
+    }
+  }
+
   async function handleAuthSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (authLoading) {
       return;
     }
     setAuthError(null);
+    setAuthNotice(null);
     setAuthLoading(true);
 
     try {
@@ -243,6 +277,7 @@ export default function App() {
       return;
     }
     setAuthError(null);
+    setAuthNotice(null);
 
     if (password.length < 4) {
       setAuthError("گذرواژه باید دست‌کم ۴ کاراکتر باشد.");
@@ -392,6 +427,12 @@ export default function App() {
               <p>دستیار امن فارسی با احراز هویت چندعاملی</p>
             </div>
           </div>
+
+          {authNotice && (
+            <div className="auth-notice" role="status">
+              {authNotice}
+            </div>
+          )}
 
           <div className="auth-tabs" role="tablist" aria-label="روش ورود">
             {(["password", "pin", "voice"] as const).map((mode) => (
@@ -622,10 +663,45 @@ export default function App() {
             type="button"
             className="logout-button"
             onClick={() => void handleLogout()}
-            disabled={sending}
+            disabled={sending || deletingAccount}
           >
             خروج
           </button>
+
+          {confirmDelete ? (
+            <div
+              className="delete-confirm"
+              role="alertdialog"
+              aria-label="تأیید حذف حساب کاربری"
+            >
+              <span>حساب و داده‌های صوتی حذف شوند؟</span>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => void handleDeleteAccount()}
+                disabled={deletingAccount}
+              >
+                {deletingAccount ? "در حال حذف…" : "تأیید حذف"}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setConfirmDelete(false)}
+                disabled={deletingAccount}
+              >
+                لغو
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="delete-account-button"
+              onClick={() => setConfirmDelete(true)}
+              disabled={sending || deletingAccount}
+            >
+              حذف حساب کاربری
+            </button>
+          )}
         </div>
       </header>
 

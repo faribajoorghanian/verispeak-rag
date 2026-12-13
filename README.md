@@ -89,6 +89,9 @@ Agent response → text answer / TTS (voice channel)
 - **Frontend:** RTL React + TypeScript auth gate (voice/password/PIN/enrollment)
   with a persistent per-browser `device_id`, plus a debug mode for
   route/tool/source/latency badges.
+- **Privacy:** authenticated `DELETE /auth/account` erases the user row,
+  password/PIN hashes, voice embedding, trusted devices, local support-ticket
+  rows, per-speaker voice artifacts, and best-effort Neo4j history.
 - **Observability:** structured JSON logs and optional Langfuse tracing when
   configured. Neo4j graph memory is opt-in (`NEO4J_ENABLED=false` by default);
   when enabled, failures back off 30s → 60s → 120s → 300s and the breaker
@@ -175,6 +178,15 @@ curl -X POST http://localhost:8000/auth/login-voice \
   -F speaker_id=user_003 -F voice_sample=@sample.wav
 ```
 
+Authenticated users can erase their account and biometric material. The
+response confirms the deletion and the bearer session is invalidated
+immediately:
+
+```bash
+curl -X DELETE http://localhost:8000/auth/account \
+  -H "Authorization: Bearer <access_token>"
+```
+
 Ticket creation returns `confirmation_required: true` and a `pending_action`.
 Resend the same query with `confirm_action: true` and the returned
 `idempotency_key` to execute the write once.
@@ -202,8 +214,8 @@ src/
   mcp_server/       stdio JSON-RPC MCP server, client, seeded SQLite
   pipeline/         voice frontend, TTS, hybrid retriever
   rag/              Chroma ingestion and compatibility retrieval helpers
-  security/         auth/session primitives, prompt-injection detection,
-                    untrusted-context handling
+  security/         auth/session primitives, privacy erasure helpers,
+                    prompt-injection detection, untrusted-context handling
   utils/            Persian normalization and tokenization
 evals/              golden dataset, latest structured report
 scripts/            smoke tests and evaluation harness
@@ -219,7 +231,13 @@ frontend/           Vite + React + TypeScript RTL chat
   streaming TTS would reduce time-to-first-audio.
 - **Scale:** caching/rate limiting (Redis) and analytical observability
   (ClickHouse/Langfuse) are not yet deployed; tool calls use a demo SQLite
-  legacy system.
+  legacy system. Production should migrate the operational store to
+  **PostgreSQL with versioned migrations (Alembic) and automated backups**.
+- **Biometric privacy:** authenticated `DELETE /auth/account` supports user
+  erasure of the account row, password/PIN hashes, voice embedding, trusted
+  devices, and best-effort graph history. Production deployments should add
+  **encryption at rest for voice embeddings**, PII log redaction, and formal
+  PDPA/GDPR retention policies.
 - **Clarification:** STT confidence is not yet used to trigger clarification
   questions for noisy audio.
 - **Evaluation:** the 42-case golden set is realistic but synthetic. Expand it
@@ -242,6 +260,6 @@ frontend/           Vite + React + TypeScript RTL chat
   PINs for local evaluation. Disable or rotate them before any public
   deployment.
 - **Voice model artifacts:** voice enrollment/login require the local
-  ECAPA-TDNN SpeechBrain/ONNX artifacts under
-  `pretrained_models/spkrec-ecapa-voxceleb/`. Text password/PIN login and the
-  rest of the offline evaluation work without loading those models.
+  ECAPA-TDNN SpeechBrain/ONNX artifacts under `pretrained_models/spkrec-ecapa-voxceleb/`.
+  Text password/PIN login and the rest of the offline evaluation work without
+  loading those models.

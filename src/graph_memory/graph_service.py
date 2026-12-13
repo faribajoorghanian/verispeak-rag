@@ -160,3 +160,44 @@ class GraphMemoryService:
                 "total_queries_asked": 0,
                 "top_retrieved_documents": []
             }
+
+    # ------------------------------------------------------------------ #
+    # Privacy erasure path
+    # ------------------------------------------------------------------ #
+    async def delete_speaker_data(self, speaker_id: str) -> dict[str, int]:
+        """Delete a speaker's sessions and queries, then the speaker node.
+
+        Document nodes are shared knowledge-base records and are retained.
+        """
+        counters: dict[str, int] = {
+            "nodes_deleted": 0,
+            "relationships_deleted": 0,
+        }
+        statements = (
+            """
+            MATCH (sp:Speaker {speaker_id: $speaker_id})
+                  -[:HAD_SESSION]->(:Session)
+                  -[:CONTAINS]->(q:Query)
+            DETACH DELETE q
+            """,
+            """
+            MATCH (sp:Speaker {speaker_id: $speaker_id})
+                  -[:HAD_SESSION]->(sess:Session)
+            DETACH DELETE sess
+            """,
+            """
+            MATCH (sp:Speaker {speaker_id: $speaker_id})
+            DETACH DELETE sp
+            """,
+        )
+
+        async with self._driver.session() as session:
+            for statement in statements:
+                result = await session.run(statement, speaker_id=speaker_id)
+                summary = await result.consume()
+                counters["nodes_deleted"] += summary.counters.nodes_deleted
+                counters["relationships_deleted"] += (
+                    summary.counters.relationships_deleted
+                )
+
+        return counters

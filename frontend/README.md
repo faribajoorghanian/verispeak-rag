@@ -40,6 +40,10 @@ The browser generates a unique `device_id` and persists it in `localStorage`.
 The access token is stored in `sessionStorage`, validated with
 `GET /auth/session` on load, and cleared on logout or a 401 response.
 
+An authenticated user can permanently delete the account from a confirmation
+control in the session bar. This calls `DELETE /auth/account`, clears the local
+session, and returns to the login screen.
+
 Demo credentials are shown only in non-production builds:
 
 | Speaker | Password | PIN |

@@ -22,6 +22,7 @@ from src.agent.workflow import (
     AgentResponse,
     build_graph,
     build_text_graph,
+    erase_speaker_graph_data,
     graph_service,
 )
 from src.config import (
@@ -43,10 +44,12 @@ from src.security.auth import (
     create_session,
     resolve_session,
     revoke_session,
+    revoke_sessions_for_speaker,
     validate_password,
     validate_pin,
     verify_secret,
 )
+from src.security.privacy import delete_voice_artifacts
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -143,6 +146,15 @@ class AuthStatusResponse(BaseModel):
 
 class EnrollmentResponse(AuthSessionResponse):
     enrolled: bool = True
+
+
+class AccountDeletionResponse(BaseModel):
+    status: str = "deleted"
+    speaker_id: str
+    message: str
+    deleted: dict[str, int] = Field(default_factory=dict)
+    voice_files_deleted: int = 0
+    graph_data_deleted: bool = False
 
 
 class AskTextRequest(BaseModel):
@@ -382,6 +394,52 @@ def logout(
 ):
     revoke_session(_bearer_token(authorization))
     return {"status": "logged_out", "speaker_id": session.speaker_id}
+
+
+@app.delete("/auth/account", response_model=AccountDeletionResponse)
+async def delete_account(session: AuthSession = Depends(require_session)):
+    """Erase the authenticated user's account and biometric material."""
+    if not session.is_verified:
+        raise HTTPException(
+            status_code=401,
+            detail=AUTH_REQUIRED_MESSAGE,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    speaker_id = session.speaker_id
+    try:
+        deletion = legacy_db.erase_user_account(speaker_id)
+    except Exception as exc:
+        logger.exception("Account erasure failed for speaker_id=%s", speaker_id)
+        raise HTTPException(
+            status_code=500,
+            detail="حذف حساب کاربری انجام نشد. لطفاً دوباره تلاش کنید.",
+        ) from exc
+
+    revoked_sessions = revoke_sessions_for_speaker(speaker_id)
+    voice_files = delete_voice_artifacts(speaker_id)
+    graph_counters = await erase_speaker_graph_data(speaker_id)
+
+    logger.info(
+        "Account erasure completed for speaker_id=%s: users=%d trusted=%d "
+        "tickets=%d voice_files=%d graph=%s sessions=%d",
+        speaker_id,
+        deletion["users_deleted"],
+        deletion["trusted_devices_deleted"],
+        deletion["tickets_deleted"],
+        len(voice_files),
+        bool(graph_counters),
+        revoked_sessions,
+    )
+
+    return {
+        "status": "deleted",
+        "speaker_id": speaker_id,
+        "message": "حساب کاربری و داده‌های زیست‌سنجی شما با موفقیت حذف شد.",
+        "deleted": deletion,
+        "voice_files_deleted": len(voice_files),
+        "graph_data_deleted": graph_counters is not None,
+    }
 
 
 @app.post("/ask", response_model=ProcessResponse)
