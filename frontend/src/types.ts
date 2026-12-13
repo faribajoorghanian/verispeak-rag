@@ -10,10 +10,8 @@ export interface PendingAction {
 
 export interface AskTextRequest {
   query: string;
-  speaker_id: string;
   session_id?: string | null;
   prior_query_id?: string | null;
-  is_verified?: boolean;
   confirm_action?: boolean;
   idempotency_key?: string | null;
 }
@@ -28,6 +26,36 @@ export interface AskTextResponse {
   latency_ms: number;
   confirmation_required: boolean;
   pending_action: PendingAction | null;
+}
+
+export interface AuthSession {
+  access_token: string;
+  token_type: string;
+  speaker_id: string;
+  is_verified: boolean;
+  auth_method: "voice" | "password" | "pin" | "enrollment";
+  device_id?: string | null;
+  expires_at: number;
+}
+
+export interface AuthStatus {
+  speaker_id: string;
+  is_verified: boolean;
+  auth_method: "voice" | "password" | "pin" | "enrollment";
+  device_id?: string | null;
+  expires_at: number;
+}
+
+export interface LoginPasswordRequest {
+  speaker_id: string;
+  password: string;
+  device_id: string;
+}
+
+export interface LoginPinRequest {
+  speaker_id: string;
+  pin: string;
+  device_id: string;
 }
 
 export interface Confirmation {

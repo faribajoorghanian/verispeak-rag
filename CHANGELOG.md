@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Phase 4 — Multi-modal auth and device-bound sessions
+- Added voice + password + strict four-digit PIN enrollment and login flows.
+- Added salted PBKDF2-HMAC-SHA256 password/PIN hashing with constant-time
+  verification, plus SQLite migrations for `password_hash`, `pin_hash`, voice
+  embedding columns, and the new `trusted_devices` table.
+- Password login now trusts `(device_id, speaker_id)`; PIN login requires that
+  trust, increments failure counters, and revokes trust after three wrong PINs.
+- Removed guest access: every `/ask` and `/ask-text` request now requires an
+  opaque bearer session and returns HTTP 401 with a Persian message when absent.
+  `/ask-text` no longer accepts debug `speaker_id` or `is_verified` fields.
+- Seeded hashed demo credentials for `user_001`/`user_002` without overwriting
+  credentials that users have already changed.
+- Updated the React frontend with a persistent browser `device_id`, auth gate,
+  password/PIN/voice/enrollment forms, logout, and no guest/debug bypass controls.
+- Updated `scripts/test_phase1.py` with enrollment persistence, guest rejection,
+  untrusted-device PIN, trusted login/lockout, and voice-login regression checks.
+- Updated `scripts/run_evals.py` to exercise real authenticated HTTP sessions;
+  guest dataset probes now assert HTTP 401.
+- Updated README, frontend README, and evaluation metrics.
+
 ### Phase 3.2 — Neo4j circuit-breaker hardening
 - Changed `NEO4J_ENABLED` to default to `false` in `src/config.py` and `.env.example`, so offline text/tool-only deployments skip Neo4j connection attempts entirely.
 - Replaced the fixed 60-second cooldown with exponential backoff (`30s → 60s → 120s → 300s`).

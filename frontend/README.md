@@ -1,6 +1,6 @@
 # VeriSpeak Frontend
 
-Minimal RTL React + TypeScript chat UI for `POST /ask-text`.
+RTL React + TypeScript auth gate and chat UI for the VeriSpeak API.
 
 ## Run
 
@@ -20,14 +20,39 @@ To point at another API host:
 VITE_API_BASE_URL=http://localhost:8000
 ```
 
+## Authentication
+
+The UI has no guest chat. It starts on an authentication gate with three login
+modes:
+
+- **Password** — verifies `password_hash`, trusts the current device, and
+  creates a bearer session.
+- **PIN** — verifies `pin_hash` only when the same `(device_id, speaker_id)`
+  pair was trusted by password login. Three wrong attempts revoke trust.
+- **Voice** — uploads a sample to `/auth/login-voice` and compares the
+  ECAPA-TDNN embedding with the enrolled voice.
+
+A new speaker can register through the enrollment form with a voice sample, a
+password of at least four characters, and a strict four-digit PIN. Rotating an
+existing user's credentials requires that user to be signed in first.
+
+The browser generates a unique `device_id` and persists it in `localStorage`.
+The access token is stored in `sessionStorage`, validated with
+`GET /auth/session` on load, and cleared on logout or a 401 response.
+
+Demo credentials are shown only in non-production builds:
+
+| Speaker | Password | PIN |
+|---|---|---|
+| `user_001` | `demo1234` | `1234` |
+| `user_002` | `demo5678` | `5678` |
+
 ## Features
 
-- Persian RTL chat with a clean default user view.
-- Speaker selector (`user_001` / `user_002`).
+- Persian RTL chat with a clean default user view after sign-in.
 - Debug Mode toggle showing compact `route_used`, `tools_called`, `sources`,
   and `latency_ms` badges under assistant replies.
-- When Debug Mode is on, an `is_verified` checkbox exposes the unverified
-  tool-access path for local security testing.
+- Debug metadata for API URL, truncated session/device IDs, and auth method.
 - Ticket creation returns a confirmation card. The confirm button resends the
   request with `confirm_action=true` and the server-issued `idempotency_key`,
   so double clicks cannot create duplicate tickets.

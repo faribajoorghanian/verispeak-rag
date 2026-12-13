@@ -1,11 +1,11 @@
 """Seeded SQLite bridge to the fictional VeriSpeak legacy user system.
 
 The database is intentionally small and dependency-free (Python's stdlib
-``sqlite3``).  It is created on first use by :func:`init_db` and contains the
-two tables exposed through the MCP server:
+``sqlite3``).  It is created on first use by :func:`init_db` and contains:
 
-* ``user_accounts``  - linked to the voice ``speaker_id``
+* ``user_accounts``  - linked to the voice ``speaker_id`` plus auth material
 * ``support_tickets`` - open/closed customer support tickets
+* ``trusted_devices`` - password-authenticated browser/device trust
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from src.config import LEGACY_DB_PATH, PROJECT_ROOT
+from src.security.auth import hash_secret, validate_password, validate_pin
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +69,26 @@ CREATE TABLE IF NOT EXISTS user_accounts (
     balance_toman       INTEGER NOT NULL DEFAULT 0,
     quota_seconds       INTEGER NOT NULL DEFAULT 0,
     quota_used_seconds  INTEGER NOT NULL DEFAULT 0,
+    password_hash       TEXT,
+    pin_hash            TEXT,
+    voice_embedding     BLOB,
+    voice_embedding_dim INTEGER,
+    enrolled_at         TEXT,
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS trusted_devices (
+    device_id            TEXT NOT NULL,
+    speaker_id           TEXT NOT NULL,
+    failed_pin_attempts  INTEGER NOT NULL DEFAULT 0,
+    trusted_at           TEXT NOT NULL,
+    PRIMARY KEY (device_id, speaker_id),
+    FOREIGN KEY (speaker_id) REFERENCES user_accounts(speaker_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_trusted_devices_speaker
+    ON trusted_devices (speaker_id);
 
 CREATE TABLE IF NOT EXISTS support_tickets (
     ticket_id    TEXT PRIMARY KEY,
@@ -157,6 +175,14 @@ SEED_USERS = [
         "updated_at": "2026-06-04T09:55:00+00:00",
     },
 ]
+
+DEMO_CREDENTIALS: dict[str, dict[str, str]] = {
+    "user_001": {"password": "demo1234", "pin": "1234"},
+    "user_002": {"password": "demo5678", "pin": "5678"},
+    "user_003": {"password": "demo9012", "pin": "9012"},
+    "user_004": {"password": "demo3456", "pin": "3456"},
+    "user_005": {"password": "demo7890", "pin": "7890"},
+}
 
 SEED_TICKETS = [
     {
@@ -249,12 +275,12 @@ def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
 
 
 def _ensure_schema_migrations(connection: sqlite3.Connection) -> None:
-    """Add Phase 3 columns/indexes to databases created by older versions."""
-    columns = {
+    """Add auth columns/indexes to databases created by older versions."""
+    ticket_columns = {
         row[1]
         for row in connection.execute("PRAGMA table_info(support_tickets)").fetchall()
     }
-    if "idempotency_key" not in columns:
+    if "idempotency_key" not in ticket_columns:
         connection.execute(
             "ALTER TABLE support_tickets ADD COLUMN idempotency_key TEXT"
         )
@@ -263,6 +289,43 @@ def _ensure_schema_migrations(connection: sqlite3.Connection) -> None:
         CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_idempotency
             ON support_tickets (speaker_id, idempotency_key)
             WHERE idempotency_key IS NOT NULL
+        """
+    )
+
+    user_columns = {
+        row[1]
+        for row in connection.execute("PRAGMA table_info(user_accounts)").fetchall()
+    }
+    auth_columns = {
+        "password_hash": "TEXT",
+        "pin_hash": "TEXT",
+        "voice_embedding": "BLOB",
+        "voice_embedding_dim": "INTEGER",
+        "enrolled_at": "TEXT",
+    }
+    for column, column_type in auth_columns.items():
+        if column not in user_columns:
+            connection.execute(
+                f"ALTER TABLE user_accounts ADD COLUMN {column} {column_type}"
+            )
+
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS trusted_devices (
+            device_id            TEXT NOT NULL,
+            speaker_id           TEXT NOT NULL,
+            failed_pin_attempts  INTEGER NOT NULL DEFAULT 0,
+            trusted_at           TEXT NOT NULL,
+            PRIMARY KEY (device_id, speaker_id),
+            FOREIGN KEY (speaker_id) REFERENCES user_accounts(speaker_id)
+                ON DELETE CASCADE
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_trusted_devices_speaker
+            ON trusted_devices (speaker_id)
         """
     )
 
@@ -312,9 +375,34 @@ def _decorate_ticket(row: sqlite3.Row) -> dict[str, Any]:
     return ticket
 
 
+def _seed_demo_credentials(connection: sqlite3.Connection) -> None:
+    """Fill missing password/PIN hashes without overwriting user changes."""
+    for speaker_id, credentials in DEMO_CREDENTIALS.items():
+        row = connection.execute(
+            "SELECT password_hash, pin_hash FROM user_accounts WHERE speaker_id = ?",
+            (speaker_id,),
+        ).fetchone()
+        if row is None:
+            continue
+        updates: dict[str, str] = {}
+        if not row["password_hash"]:
+            updates["password_hash"] = hash_secret(credentials["password"])
+        if not row["pin_hash"]:
+            updates["pin_hash"] = hash_secret(credentials["pin"])
+        if not updates:
+            continue
+        assignments = ", ".join(f"{column} = ?" for column in updates)
+        connection.execute(
+            f"UPDATE user_accounts SET {assignments}, updated_at = ? "
+            "WHERE speaker_id = ?",
+            (*updates.values(), _now(), speaker_id),
+        )
+
+
 def seed_database(connection: sqlite3.Connection, force: bool = False) -> None:
     """Insert realistic seed rows if the tables are empty."""
     if force:
+        connection.execute("DELETE FROM trusted_devices")
         connection.execute("DELETE FROM support_tickets")
         connection.execute("DELETE FROM user_accounts")
 
@@ -351,6 +439,8 @@ def seed_database(connection: sqlite3.Connection, force: bool = False) -> None:
             """,
             SEED_TICKETS,
         )
+
+    _seed_demo_credentials(connection)
 
 
 def init_db(db_path: str | Path | None = None, reset: bool = False) -> Path:
@@ -557,9 +647,299 @@ def get_database_summary(db_path: str | Path | None = None) -> dict[str, int]:
         open_tickets = connection.execute(
             "SELECT COUNT(*) FROM support_tickets WHERE status = 'open'"
         ).fetchone()[0]
+        trusted_devices = connection.execute(
+            "SELECT COUNT(*) FROM trusted_devices"
+        ).fetchone()[0]
     finally:
         connection.close()
-    return {"users": users, "tickets": tickets, "open_tickets": open_tickets}
+    return {
+        "users": users,
+        "tickets": tickets,
+        "open_tickets": open_tickets,
+        "trusted_devices": trusted_devices,
+    }
+
+
+def get_user_auth(
+    speaker_id: str,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Return the stored auth material for a speaker, without exposing it via MCP."""
+    speaker_id = str(speaker_id or "").strip()
+    if not speaker_id:
+        return None
+
+    connection = _connect(db_path)
+    try:
+        row = connection.execute(
+            """
+            SELECT speaker_id, full_name, password_hash, pin_hash,
+                   voice_embedding, voice_embedding_dim, enrolled_at
+            FROM user_accounts
+            WHERE speaker_id = ?
+            """,
+            (speaker_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    return dict(row) if row is not None else None
+
+
+def enroll_user(
+    speaker_id: str,
+    password: str,
+    pin: str,
+    voice_embedding: bytes,
+    voice_embedding_dim: int,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Create or update a user's password, PIN, and voice enrollment."""
+    speaker_id = str(speaker_id or "").strip()
+    if not speaker_id:
+        raise ValueError("speaker_id is required")
+    if not validate_password(password):
+        raise ValueError("password must be at least 4 characters")
+    if not validate_pin(pin):
+        raise ValueError("pin must be exactly 4 digits")
+    if not voice_embedding or voice_embedding_dim <= 0:
+        raise ValueError("a valid voice embedding is required")
+
+    now = _now()
+    password_hash = hash_secret(password)
+    pin_hash = hash_secret(pin)
+
+    connection = _connect(db_path)
+    try:
+        existing = connection.execute(
+            "SELECT speaker_id FROM user_accounts WHERE speaker_id = ?",
+            (speaker_id,),
+        ).fetchone()
+        if existing is None:
+            connection.execute(
+                """
+                INSERT INTO user_accounts (
+                    speaker_id, full_name, email, phone, tier, status,
+                    balance_toman, quota_seconds, quota_used_seconds,
+                    password_hash, pin_hash, voice_embedding,
+                    voice_embedding_dim, enrolled_at, created_at, updated_at
+                ) VALUES (?, ?, NULL, NULL, 'free', 'active', 0, 600, 0,
+                          ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    speaker_id,
+                    speaker_id,
+                    password_hash,
+                    pin_hash,
+                    sqlite3.Binary(voice_embedding),
+                    int(voice_embedding_dim),
+                    now,
+                    now,
+                    now,
+                ),
+            )
+        else:
+            connection.execute(
+                """
+                UPDATE user_accounts
+                SET password_hash = ?, pin_hash = ?, voice_embedding = ?,
+                    voice_embedding_dim = ?, enrolled_at = ?, updated_at = ?
+                WHERE speaker_id = ?
+                """,
+                (
+                    password_hash,
+                    pin_hash,
+                    sqlite3.Binary(voice_embedding),
+                    int(voice_embedding_dim),
+                    now,
+                    now,
+                    speaker_id,
+                ),
+            )
+        connection.commit()
+    finally:
+        connection.close()
+
+    auth = get_user_auth(speaker_id, db_path)
+    if auth is None:  # pragma: no cover - defensive
+        raise RuntimeError("User was enrolled but could not be read back")
+    return auth
+
+
+def trust_device(
+    device_id: str,
+    speaker_id: str,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Insert or reset a trusted device row after password authentication."""
+    device_id = str(device_id or "").strip()
+    speaker_id = str(speaker_id or "").strip()
+    if not device_id or not speaker_id:
+        raise ValueError("device_id and speaker_id are required")
+    now = _now()
+
+    connection = _connect(db_path)
+    try:
+        connection.execute(
+            """
+            INSERT INTO trusted_devices (
+                device_id, speaker_id, failed_pin_attempts, trusted_at
+            ) VALUES (?, ?, 0, ?)
+            ON CONFLICT(device_id, speaker_id) DO UPDATE SET
+                failed_pin_attempts = 0,
+                trusted_at = excluded.trusted_at
+            """,
+            (device_id, speaker_id, now),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    return {
+        "device_id": device_id,
+        "speaker_id": speaker_id,
+        "failed_pin_attempts": 0,
+        "trusted_at": now,
+    }
+
+
+def get_trusted_device(
+    device_id: str,
+    speaker_id: str,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    device_id = str(device_id or "").strip()
+    speaker_id = str(speaker_id or "").strip()
+    if not device_id or not speaker_id:
+        return None
+
+    connection = _connect(db_path)
+    try:
+        row = connection.execute(
+            """
+            SELECT device_id, speaker_id, failed_pin_attempts, trusted_at
+            FROM trusted_devices
+            WHERE device_id = ? AND speaker_id = ?
+            """,
+            (device_id, speaker_id),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    return dict(row) if row is not None else None
+
+
+def reset_pin_failures(
+    device_id: str,
+    speaker_id: str,
+    db_path: str | Path | None = None,
+) -> None:
+    connection = _connect(db_path)
+    try:
+        connection.execute(
+            """
+            UPDATE trusted_devices
+            SET failed_pin_attempts = 0, trusted_at = ?
+            WHERE device_id = ? AND speaker_id = ?
+            """,
+            (_now(), str(device_id), str(speaker_id)),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def record_pin_failure(
+    device_id: str,
+    speaker_id: str,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Increment failed PIN attempts and revoke trust at three failures."""
+    device_id = str(device_id or "").strip()
+    speaker_id = str(speaker_id or "").strip()
+    if not device_id or not speaker_id:
+        return None
+
+    connection = _connect(db_path)
+    try:
+        row = connection.execute(
+            """
+            SELECT failed_pin_attempts
+            FROM trusted_devices
+            WHERE device_id = ? AND speaker_id = ?
+            """,
+            (device_id, speaker_id),
+        ).fetchone()
+        if row is None:
+            return None
+
+        attempts = int(row["failed_pin_attempts"]) + 1
+        if attempts >= 3:
+            connection.execute(
+                "DELETE FROM trusted_devices WHERE device_id = ? AND speaker_id = ?",
+                (device_id, speaker_id),
+            )
+            connection.commit()
+            return {
+                "attempts": attempts,
+                "revoked": True,
+                "remaining_attempts": 0,
+            }
+
+        connection.execute(
+            """
+            UPDATE trusted_devices
+            SET failed_pin_attempts = ?
+            WHERE device_id = ? AND speaker_id = ?
+            """,
+            (attempts, device_id, speaker_id),
+        )
+        connection.commit()
+        return {
+            "attempts": attempts,
+            "revoked": False,
+            "remaining_attempts": 3 - attempts,
+        }
+    finally:
+        connection.close()
+
+
+def revoke_device(
+    device_id: str,
+    speaker_id: str,
+    db_path: str | Path | None = None,
+) -> None:
+    connection = _connect(db_path)
+    try:
+        connection.execute(
+            "DELETE FROM trusted_devices WHERE device_id = ? AND speaker_id = ?",
+            (str(device_id), str(speaker_id)),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def delete_user(
+    speaker_id: str,
+    db_path: str | Path | None = None,
+) -> None:
+    """Delete a user and trusted devices (test/demo cleanup helper)."""
+    connection = _connect(db_path)
+    try:
+        connection.execute(
+            "DELETE FROM trusted_devices WHERE speaker_id = ?", (speaker_id,)
+        )
+        connection.execute(
+            "DELETE FROM support_tickets WHERE speaker_id = ?", (speaker_id,)
+        )
+        connection.execute(
+            "DELETE FROM user_accounts WHERE speaker_id = ?", (speaker_id,)
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
 
 
 if __name__ == "__main__":

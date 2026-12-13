@@ -29,7 +29,6 @@ from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field, field_validator
 
 from src.config import (
-    ENROLLMENT_AUDIO,
     OUTPUT_AUDIO_DIR,
     Config,
 )
@@ -1674,10 +1673,16 @@ async def run_agent(
 # Lazy-loaded heavy components
 # ---------------------------------------------------------------------------
 @lru_cache(maxsize=2)
-def _get_voice_frontend(enrollment_audio: str):
+def _get_voice_frontend(
+    enrollment_audio: str | None,
+    load_reference: bool = True,
+):
     from src.pipeline.voice_frontend import VoiceFrontend
 
-    return VoiceFrontend(enrollment_audio=enrollment_audio)
+    return VoiceFrontend(
+        enrollment_audio=enrollment_audio,
+        load_reference=load_reference,
+    )
 
 
 @lru_cache(maxsize=2)
@@ -1691,12 +1696,12 @@ def _get_tts(voice: str = "fa-IR-DilaraNeural"):
 # LangGraph nodes
 # ---------------------------------------------------------------------------
 def process_voice_node(state: VeriSpeakState) -> dict[str, Any]:
-    enrollment = str(state.get("enrollment_audio") or ENROLLMENT_AUDIO)
-    frontend = _get_voice_frontend(enrollment)
-    result = frontend.process_audio(state["audio_path"])
-    transcript = result.get("transcript")
+    # The API has already authenticated the session. Voice enrollment/login is
+    # a separate endpoint, so this node only transcribes the authenticated query.
+    frontend = _get_voice_frontend(None, False)
+    transcript = frontend.transcribe(state["audio_path"])
     return {
-        "status": result["status"],
+        "status": "accepted",
         "transcript": transcript,
         "query": transcript,
     }

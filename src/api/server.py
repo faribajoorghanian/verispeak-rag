@@ -1,10 +1,19 @@
+import asyncio
 import logging
 import os
 import shutil
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -21,11 +30,28 @@ from src.config import (
     OUTPUT_AUDIO_DIR,
     TEMP_AUDIO_DIR,
 )
+from src.mcp_server import legacy_db
+from src.pipeline.voice_embedding import (
+    blob_to_embedding,
+    embedding_to_blob,
+    extract_voice_embedding,
+)
+from src.security.auth import (
+    AuthSession,
+    VOICE_MATCH_THRESHOLD,
+    cosine_similarity,
+    create_session,
+    resolve_session,
+    revoke_session,
+    validate_password,
+    validate_pin,
+    verify_secret,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Compiled once at import.  Text mode lazily imports speech dependencies, so
+# Compiled once at import. Text mode lazily imports speech dependencies, so
 # importing this module does not load SpeechBrain/Whisper/ONNX.
 workflow_app = build_graph("voice")
 text_workflow_app = build_text_graph()
@@ -33,9 +59,23 @@ text_workflow_app = build_text_graph()
 TEMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
+AUTH_REQUIRED_MESSAGE = (
+    "دسترسی مهمان غیرفعال است. برای استفاده از دستیار ابتدا وارد شوید."
+)
+INVALID_CREDENTIALS_MESSAGE = "شناسه کاربری یا گذرواژه نادرست است."
+DEVICE_NOT_TRUSTED_MESSAGE = (
+    "این دستگاه هنوز تأیید نشده است. ابتدا یک‌بار با گذرواژه وارد شوید."
+)
+INVALID_PIN_MESSAGE = "رمز چهاررقمی نادرست است."
+PIN_LOCKED_MESSAGE = (
+    "پس از سه تلاش ناموفق، اعتماد این دستگاه لغو شد. "
+    "برای ادامه دوباره با گذرواژه وارد شوید."
+)
+VOICE_MISMATCH_MESSAGE = "تأیید هویت صوتی ناموفق بود."
+
 app = FastAPI(title="VeriSpeak RAG API")
 
-# Local Vite dev servers.  The API remains same-origin for production builds.
+# Local Vite dev servers. The API remains same-origin for production builds.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -71,14 +111,44 @@ class SpeakerAnalyticsResponse(BaseModel):
     top_retrieved_documents: list[TopDocumentInfo]
 
 
+class LoginPasswordRequest(BaseModel):
+    speaker_id: str = Field(..., min_length=1, max_length=128)
+    password: str = Field(..., min_length=4, max_length=256)
+    device_id: str = Field(..., min_length=1, max_length=256)
+
+
+class LoginPinRequest(BaseModel):
+    speaker_id: str = Field(..., min_length=1, max_length=128)
+    pin: str = Field(..., min_length=4, max_length=4)
+    device_id: str = Field(..., min_length=1, max_length=256)
+
+
+class AuthSessionResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    speaker_id: str
+    is_verified: bool = True
+    auth_method: str
+    device_id: str | None = None
+    expires_at: float
+
+
+class AuthStatusResponse(BaseModel):
+    speaker_id: str
+    is_verified: bool = True
+    auth_method: str
+    device_id: str | None = None
+    expires_at: float
+
+
+class EnrollmentResponse(AuthSessionResponse):
+    enrolled: bool = True
+
+
 class AskTextRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=4000)
-    speaker_id: str = Field(default="user_001", min_length=1, max_length=128)
     session_id: str | None = Field(default=None, max_length=128)
     prior_query_id: str | None = Field(default=None, max_length=128)
-    # Development/evaluation mode defaults to verified; tests can explicitly
-    # exercise the unverified path by sending false.
-    is_verified: bool = Field(default=True)
     # Write actions require an explicit second turn (or the UI confirm button).
     confirm_action: bool = Field(default=False)
     idempotency_key: str | None = Field(default=None, max_length=200)
@@ -91,13 +161,236 @@ class AskTextResponse(AgentResponse):
     query_id: str | None = None
 
 
+def _bearer_token(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return None
+    return token.strip()
+
+
+def require_session(
+    authorization: str | None = Header(default=None),
+) -> AuthSession:
+    """FastAPI dependency that rejects every unauthenticated request."""
+    session = resolve_session(_bearer_token(authorization))
+    if session is None:
+        raise HTTPException(
+            status_code=401,
+            detail=AUTH_REQUIRED_MESSAGE,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return session
+
+
+def _auth_response(session: AuthSession) -> dict[str, object]:
+    return {
+        "access_token": session.token,
+        "token_type": "bearer",
+        "speaker_id": session.speaker_id,
+        "is_verified": session.is_verified,
+        "auth_method": session.auth_method,
+        "device_id": session.device_id,
+        "expires_at": session.expires_at,
+    }
+
+
+def _auth_status(session: AuthSession) -> dict[str, object]:
+    return {
+        "speaker_id": session.speaker_id,
+        "is_verified": session.is_verified,
+        "auth_method": session.auth_method,
+        "device_id": session.device_id,
+        "expires_at": session.expires_at,
+    }
+
+
+def _save_audio_upload(upload: UploadFile, prefix: str) -> Path:
+    safe_name = os.path.basename(upload.filename or "sample.wav")
+    path = TEMP_AUDIO_DIR / f"{prefix}_{uuid.uuid4().hex}_{safe_name}"
+    with open(path, "wb") as buffer:
+        shutil.copyfileobj(upload.file, buffer)
+    return path
+
+
+async def _embedding_from_upload(upload: UploadFile, prefix: str) -> list[float]:
+    path = _save_audio_upload(upload, prefix)
+    try:
+        return await asyncio.to_thread(extract_voice_embedding, str(path))
+    finally:
+        path.unlink(missing_ok=True)
+
+
+@app.post("/auth/enroll", response_model=EnrollmentResponse)
+async def enroll_user(
+    speaker_id: str = Form(...),
+    password: str = Form(...),
+    pin: str = Form(...),
+    voice_sample: UploadFile = File(...),
+    authorization: str | None = Header(default=None),
+):
+    """Register or rotate voice, password, and PIN credentials."""
+    speaker_id = speaker_id.strip()
+    if not speaker_id:
+        raise HTTPException(status_code=400, detail="شناسه کاربری الزامی است.")
+    if not validate_password(password):
+        raise HTTPException(
+            status_code=400,
+            detail="گذرواژه باید دست‌کم ۴ کاراکتر باشد.",
+        )
+    if not validate_pin(pin):
+        raise HTTPException(
+            status_code=400,
+            detail="رمز باید دقیقاً چهار رقم باشد.",
+        )
+
+    if legacy_db.get_user_auth(speaker_id) is not None:
+        session = resolve_session(_bearer_token(authorization))
+        if session is None or session.speaker_id != speaker_id:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "این شناسه قبلاً ثبت شده است. برای تغییر گذرواژه، رمز "
+                    "یا نمونه صوتی ابتدا وارد شوید."
+                ),
+            )
+
+    try:
+        embedding = await _embedding_from_upload(voice_sample, "enroll")
+        blob, dimension = embedding_to_blob(embedding)
+        legacy_db.enroll_user(
+            speaker_id=speaker_id,
+            password=password,
+            pin=pin,
+            voice_embedding=blob,
+            voice_embedding_dim=dimension,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Enrollment failed: %s", exc)
+        raise HTTPException(
+            status_code=400,
+            detail="ثبت نمونه صوتی یا ذخیره اطلاعات امکان‌پذیر نشد.",
+        ) from exc
+
+    session = create_session(speaker_id, "enrollment")
+    return {**_auth_response(session), "enrolled": True}
+
+
+@app.post("/auth/login-password", response_model=AuthSessionResponse)
+def login_password(payload: LoginPasswordRequest):
+    speaker_id = payload.speaker_id.strip()
+    device_id = payload.device_id.strip()
+    auth = legacy_db.get_user_auth(speaker_id)
+    if auth is None or not verify_secret(payload.password, auth.get("password_hash")):
+        raise HTTPException(status_code=401, detail=INVALID_CREDENTIALS_MESSAGE)
+
+    legacy_db.trust_device(device_id, speaker_id)
+    session = create_session(
+        speaker_id,
+        "password",
+        device_id=device_id,
+    )
+    return _auth_response(session)
+
+
+@app.post("/auth/login-pin", response_model=AuthSessionResponse)
+def login_pin(payload: LoginPinRequest):
+    speaker_id = payload.speaker_id.strip()
+    device_id = payload.device_id.strip()
+    if not validate_pin(payload.pin):
+        raise HTTPException(
+            status_code=400,
+            detail="رمز باید دقیقاً چهار رقم باشد.",
+        )
+
+    trusted = legacy_db.get_trusted_device(device_id, speaker_id)
+    if trusted is None:
+        raise HTTPException(status_code=403, detail=DEVICE_NOT_TRUSTED_MESSAGE)
+
+    auth = legacy_db.get_user_auth(speaker_id)
+    if auth is None or not verify_secret(payload.pin, auth.get("pin_hash")):
+        failure = legacy_db.record_pin_failure(device_id, speaker_id)
+        if failure and failure.get("revoked"):
+            raise HTTPException(status_code=401, detail=PIN_LOCKED_MESSAGE)
+        remaining = failure.get("remaining_attempts") if failure else None
+        detail = INVALID_PIN_MESSAGE
+        if remaining is not None:
+            detail = f"{INVALID_PIN_MESSAGE} تلاش باقی‌مانده: {remaining}"
+        raise HTTPException(status_code=401, detail=detail)
+
+    legacy_db.reset_pin_failures(device_id, speaker_id)
+    session = create_session(
+        speaker_id,
+        "pin",
+        device_id=device_id,
+    )
+    return _auth_response(session)
+
+
+@app.post("/auth/login-voice", response_model=AuthSessionResponse)
+async def login_voice(
+    speaker_id: str = Form(...),
+    voice_sample: UploadFile = File(...),
+    device_id: str | None = Form(default=None),
+):
+    speaker_id = speaker_id.strip()
+    device_id = device_id.strip() if device_id else None
+    auth = legacy_db.get_user_auth(speaker_id)
+    if auth is None:
+        raise HTTPException(status_code=401, detail=VOICE_MISMATCH_MESSAGE)
+
+    enrolled = blob_to_embedding(
+        auth.get("voice_embedding"),
+        auth.get("voice_embedding_dim"),
+    )
+    if not enrolled:
+        raise HTTPException(
+            status_code=401,
+            detail="برای این کاربر نمونه صوتی ثبت نشده است.",
+        )
+
+    try:
+        candidate = await _embedding_from_upload(voice_sample, "voice-login")
+    except Exception as exc:
+        logger.exception("Voice login embedding failed: %s", exc)
+        raise HTTPException(status_code=400, detail=VOICE_MISMATCH_MESSAGE) from exc
+
+    score = cosine_similarity(enrolled, candidate)
+    if score < VOICE_MATCH_THRESHOLD:
+        raise HTTPException(status_code=401, detail=VOICE_MISMATCH_MESSAGE)
+
+    session = create_session(
+        speaker_id,
+        "voice",
+        device_id=device_id,
+    )
+    return _auth_response(session)
+
+
+@app.get("/auth/session", response_model=AuthStatusResponse)
+def get_auth_session(session: AuthSession = Depends(require_session)):
+    return _auth_status(session)
+
+
+@app.post("/auth/logout")
+def logout(
+    authorization: str | None = Header(default=None),
+    session: AuthSession = Depends(require_session),
+):
+    revoke_session(_bearer_token(authorization))
+    return {"status": "logged_out", "speaker_id": session.speaker_id}
+
+
 @app.post("/ask", response_model=ProcessResponse)
 async def process_voice_query(
     audio_file: UploadFile = File(...),
+    session: AuthSession = Depends(require_session),
     session_id: str | None = Form(default=None),
-    speaker_id: str = Form(default="user_001"),
     prior_query_id: str | None = Form(default=None),
-    confirm_action: bool = Form(default=True),
+    confirm_action: bool = Form(default=False),
     idempotency_key: str | None = Form(default=None),
 ):
     # FastAPI cannot use default_factory with Form(); generate inside instead.
@@ -119,7 +412,7 @@ async def process_voice_query(
             "ai_response": None,
             "output_audio_path": None,
             "status": "pending",
-            "speaker_id": speaker_id,
+            "speaker_id": session.speaker_id,
             "session_id": session_id,
             "is_verified": True,
             "confirm_action": confirm_action,
@@ -162,8 +455,11 @@ async def process_voice_query(
 
 
 @app.post("/ask-text", response_model=AskTextResponse)
-async def process_text_query(payload: AskTextRequest):
-    """Run the LangGraph agent directly, bypassing voice auth/STT/TTS."""
+async def process_text_query(
+    payload: AskTextRequest,
+    session: AuthSession = Depends(require_session),
+):
+    """Run the agent for an authenticated session; guest access is rejected."""
     session_id = payload.session_id or str(uuid.uuid4())
 
     initial_state = {
@@ -174,9 +470,9 @@ async def process_text_query(payload: AskTextRequest):
         "ai_response": None,
         "output_audio_path": None,
         "status": "accepted",
-        "speaker_id": payload.speaker_id,
+        "speaker_id": session.speaker_id,
         "session_id": session_id,
-        "is_verified": payload.is_verified,
+        "is_verified": True,
         "confirm_action": payload.confirm_action,
         "idempotency_key": payload.idempotency_key,
         "prior_query_id": payload.prior_query_id,
@@ -210,7 +506,12 @@ async def process_text_query(payload: AskTextRequest):
 
 
 @app.get("/analytics/speaker/{speaker_id}", response_model=SpeakerAnalyticsResponse)
-async def get_speaker_analytics(speaker_id: str):
+async def get_speaker_analytics(
+    speaker_id: str,
+    session: AuthSession = Depends(require_session),
+):
+    if speaker_id != session.speaker_id:
+        raise HTTPException(status_code=403, detail="دسترسی به کاربر دیگر مجاز نیست.")
     try:
         analytics = await graph_service.get_speaker_analytics(speaker_id)
         return analytics
@@ -240,6 +541,7 @@ def health():
         "status": "ok",
         "llm_configured": bool(os.getenv("GROQ_API_KEY")),
         "output_audio_dir": str(OUTPUT_AUDIO_DIR),
+        "auth_required": True,
     }
 
 

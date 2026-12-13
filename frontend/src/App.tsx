@@ -1,14 +1,27 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
-import { apiBaseUrl, askText } from "./api";
+import {
+  ApiError,
+  apiBaseUrl,
+  askText,
+  enroll,
+  getSession,
+  loginPassword,
+  loginPin,
+  loginVoice,
+  logout
+} from "./api";
 import type {
   AskTextResponse,
+  AuthSession,
   ChatMessage,
   Confirmation,
   PendingAction
 } from "./types";
 
 const SPEAKERS = ["user_001", "user_002"] as const;
+const DEVICE_STORAGE_KEY = "verispeak_device_id";
+const TOKEN_STORAGE_KEY = "verispeak_access_token";
 
 const PRIORITY_LABELS: Record<string, string> = {
   low: "کم",
@@ -17,6 +30,13 @@ const PRIORITY_LABELS: Record<string, string> = {
   urgent: "فوری"
 };
 
+const AUTH_MODE_LABELS = {
+  password: "گذرواژه",
+  pin: "رمز چهاررقمی",
+  voice: "صدا",
+  enrollment: "ثبت‌نام"
+} as const;
+
 const SUGGESTIONS = [
   "موجودی حساب من چقدر است؟",
   "شرایط بازپرداخت وجه چیست؟",
@@ -24,8 +44,18 @@ const SUGGESTIONS = [
   "برای قطعی صدا یک تیکت با اولویت بالا ثبت کن"
 ];
 
-function createId(): string {
+export function createId(): string {
   return crypto.randomUUID();
+}
+
+function getOrCreateDeviceId(): string {
+  const existing = localStorage.getItem(DEVICE_STORAGE_KEY);
+  if (existing) {
+    return existing;
+  }
+  const created = crypto.randomUUID();
+  localStorage.setItem(DEVICE_STORAGE_KEY, created);
+  return created;
 }
 
 function ConfirmationCard({
@@ -79,14 +109,171 @@ function DebugBadges({ response }: { response: AskTextResponse }) {
 }
 
 export default function App() {
-  const [speakerId, setSpeakerId] = useState<string>(SPEAKERS[0]);
+  const [deviceId] = useState<string>(getOrCreateDeviceId);
+  const [auth, setAuth] = useState<AuthSession | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authMode, setAuthMode] = useState<keyof typeof AUTH_MODE_LABELS>(
+    "password"
+  );
+  const [authView, setAuthView] = useState<"login" | "enroll">("login");
+  const [authSpeaker, setAuthSpeaker] = useState<string>(SPEAKERS[0]);
+  const [password, setPassword] = useState("");
+  const [pin, setPin] = useState("");
+  const [voiceFile, setVoiceFile] = useState<File | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
   const [sessionId, setSessionId] = useState<string>(createId);
   const [debugMode, setDebugMode] = useState(false);
-  const [isVerified, setIsVerified] = useState(true);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const stored = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!stored) {
+      setAuthChecking(false);
+      return;
+    }
+    let active = true;
+    getSession(stored)
+      .then((status) => {
+        if (!active) {
+          return;
+        }
+        setAuth({
+          access_token: stored,
+          token_type: "bearer",
+          speaker_id: status.speaker_id,
+          is_verified: status.is_verified,
+          auth_method: status.auth_method,
+          device_id: status.device_id,
+          expires_at: status.expires_at
+        });
+      })
+      .catch(() => {
+        sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      })
+      .finally(() => {
+        if (active) {
+          setAuthChecking(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function completeAuthentication(nextAuth: AuthSession): void {
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, nextAuth.access_token);
+    setAuth(nextAuth);
+    setAuthError(null);
+    setPassword("");
+    setPin("");
+    setVoiceFile(null);
+    setMessages([]);
+    setError(null);
+    setSessionId(createId());
+  }
+
+  function clearAuthentication(): void {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    setAuth(null);
+    setMessages([]);
+    setInput("");
+    setError(null);
+  }
+
+  async function handleLogout(): Promise<void> {
+    const token = auth?.access_token;
+    clearAuthentication();
+    if (token) {
+      await logout(token).catch(() => undefined);
+    }
+  }
+
+  async function handleAuthSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (authLoading) {
+      return;
+    }
+    setAuthError(null);
+    setAuthLoading(true);
+
+    try {
+      let nextAuth: AuthSession;
+      if (authMode === "password") {
+        nextAuth = await loginPassword({
+          speaker_id: authSpeaker,
+          password,
+          device_id: deviceId
+        });
+      } else if (authMode === "pin") {
+        nextAuth = await loginPin({
+          speaker_id: authSpeaker,
+          pin,
+          device_id: deviceId
+        });
+      } else {
+        if (!voiceFile) {
+          throw new Error("برای ورود صوتی یک فایل صوتی انتخاب کنید.");
+        }
+        const form = new FormData();
+        form.append("speaker_id", authSpeaker);
+        form.append("voice_sample", voiceFile);
+        form.append("device_id", deviceId);
+        nextAuth = await loginVoice(form);
+      }
+      completeAuthentication(nextAuth);
+    } catch (caught) {
+      setAuthError(
+        caught instanceof Error ? caught.message : "ورود ناموفق بود."
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleEnrollSubmit(
+    event: FormEvent<HTMLFormElement>
+  ): Promise<void> {
+    event.preventDefault();
+    if (authLoading) {
+      return;
+    }
+    setAuthError(null);
+
+    if (password.length < 4) {
+      setAuthError("گذرواژه باید دست‌کم ۴ کاراکتر باشد.");
+      return;
+    }
+    if (!/^\d{4}$/.test(pin)) {
+      setAuthError("رمز باید دقیقاً چهار رقم باشد.");
+      return;
+    }
+    if (!voiceFile) {
+      setAuthError("برای ثبت‌نام یک نمونه صوتی انتخاب کنید.");
+      return;
+    }
+
+    setAuthLoading(true);
+    try {
+      const form = new FormData();
+      form.append("speaker_id", authSpeaker);
+      form.append("password", password);
+      form.append("pin", pin);
+      form.append("voice_sample", voiceFile);
+      const nextAuth = await enroll(form);
+      completeAuthentication(nextAuth);
+    } catch (caught) {
+      setAuthError(
+        caught instanceof Error ? caught.message : "ثبت‌نام ناموفق بود."
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  }
 
   function updateMessage(id: string, patch: Partial<ChatMessage>): void {
     setMessages((current) =>
@@ -101,7 +288,7 @@ export default function App() {
     options?: { confirmation?: Confirmation }
   ): Promise<void> {
     const query = rawQuery.trim();
-    if (!query || sending) {
+    if (!query || sending || !auth) {
       return;
     }
 
@@ -124,11 +311,9 @@ export default function App() {
     setMessages((current) => [...current, userMessage, assistantMessage]);
 
     try {
-      const response = await askText({
+      const response = await askText(auth.access_token, {
         query,
-        speaker_id: speakerId,
         session_id: sessionId,
-        is_verified: isVerified,
         confirm_action: Boolean(options?.confirmation),
         idempotency_key:
           options?.confirmation?.pendingAction.idempotency_key ?? null
@@ -152,7 +337,12 @@ export default function App() {
         text: `درخواست انجام نشد: ${message}`,
         pending: false
       });
-      setError(message);
+      if (caught instanceof ApiError && caught.status === 401) {
+        clearAuthentication();
+        setAuthError(message);
+      } else {
+        setError(message);
+      }
     } finally {
       setSending(false);
     }
@@ -170,15 +360,236 @@ export default function App() {
     }
   }
 
-  function handleSpeakerChange(nextSpeaker: string): void {
-    setSpeakerId(nextSpeaker);
-    setSessionId(createId());
-    setMessages([]);
-    setError(null);
-  }
-
   function cancelConfirmation(messageId: string): void {
     updateMessage(messageId, { confirmation: undefined });
+  }
+
+  if (authChecking) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-card">
+          <div className="auth-brand">
+            <div className="brand-mark">و</div>
+            <div>
+              <h1>وری‌اسپیک</h1>
+              <p>در حال بررسی نشست…</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!auth) {
+    const demoVisible = import.meta.env.MODE !== "production";
+    return (
+      <div className="auth-shell">
+        <div className="auth-card">
+          <div className="auth-brand">
+            <div className="brand-mark">و</div>
+            <div>
+              <h1>وری‌اسپیک</h1>
+              <p>دستیار امن فارسی با احراز هویت چندعاملی</p>
+            </div>
+          </div>
+
+          <div className="auth-tabs" role="tablist" aria-label="روش ورود">
+            {(["password", "pin", "voice"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                role="tab"
+                aria-selected={authMode === mode}
+                className={authMode === mode ? "active" : ""}
+                onClick={() => {
+                  setAuthMode(mode);
+                  setAuthError(null);
+                }}
+                disabled={authLoading}
+              >
+                {AUTH_MODE_LABELS[mode]}
+              </button>
+            ))}
+          </div>
+
+          {authView === "login" ? (
+            <form className="auth-form" onSubmit={handleAuthSubmit}>
+              <label className="auth-field">
+                <span>شناسه کاربری</span>
+                <input
+                  type="text"
+                  value={authSpeaker}
+                  onChange={(event) => setAuthSpeaker(event.target.value)}
+                  list="verispeak-demo-speakers"
+                  pattern="[A-Za-z0-9_-]+"
+                  required
+                  disabled={authLoading}
+                />
+                <datalist id="verispeak-demo-speakers">
+                  {SPEAKERS.map((speaker) => (
+                    <option key={speaker} value={speaker} />
+                  ))}
+                </datalist>
+              </label>
+
+              {authMode === "password" && (
+                <label className="auth-field">
+                  <span>گذرواژه</span>
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    autoComplete="current-password"
+                    minLength={4}
+                    required
+                    disabled={authLoading}
+                  />
+                </label>
+              )}
+
+              {authMode === "pin" && (
+                <label className="auth-field">
+                  <span>رمز چهاررقمی</span>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    pattern="\d{4}"
+                    maxLength={4}
+                    value={pin}
+                    onChange={(event) => setPin(event.target.value)}
+                    autoComplete="one-time-code"
+                    required
+                    disabled={authLoading}
+                  />
+                  <small>رمز فقط روی دستگاهی کار می‌کند که با گذرواژه تأیید شده باشد.</small>
+                </label>
+              )}
+
+              {authMode === "voice" && (
+                <label className="auth-field">
+                  <span>نمونه صوتی</span>
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    onChange={(event) =>
+                      setVoiceFile(event.target.files?.[0] ?? null)
+                    }
+                    required
+                    disabled={authLoading}
+                  />
+                </label>
+              )}
+
+              {authError && <div className="auth-error" role="alert">{authError}</div>}
+
+              <button className="auth-submit" type="submit" disabled={authLoading}>
+                {authLoading ? "در حال بررسی…" : "ورود"}
+              </button>
+
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => {
+                  setAuthView("enroll");
+                  if (SPEAKERS.some((speaker) => speaker === authSpeaker)) {
+                    setAuthSpeaker("user_003");
+                  }
+                  setAuthError(null);
+                }}
+                disabled={authLoading}
+              >
+                ثبت‌نام / ثبت هویت صوتی تازه
+              </button>
+            </form>
+          ) : (
+            <form className="auth-form" onSubmit={handleEnrollSubmit}>
+              <label className="auth-field">
+                <span>شناسه کاربری</span>
+                <input
+                  type="text"
+                  value={authSpeaker}
+                  onChange={(event) => setAuthSpeaker(event.target.value)}
+                  placeholder="user_003"
+                  pattern="[A-Za-z0-9_-]+"
+                  required
+                  disabled={authLoading}
+                />
+              </label>
+              <label className="auth-field">
+                <span>گذرواژه (حداقل ۴ کاراکتر)</span>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  autoComplete="new-password"
+                  minLength={4}
+                  required
+                  disabled={authLoading}
+                />
+              </label>
+              <label className="auth-field">
+                <span>رمز چهاررقمی</span>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  pattern="\d{4}"
+                  maxLength={4}
+                  value={pin}
+                  onChange={(event) => setPin(event.target.value)}
+                  required
+                  disabled={authLoading}
+                />
+              </label>
+              <label className="auth-field">
+                <span>نمونه صوتی</span>
+                <input
+                  type="file"
+                  accept="audio/*"
+                  onChange={(event) =>
+                    setVoiceFile(event.target.files?.[0] ?? null)
+                  }
+                  required
+                  disabled={authLoading}
+                />
+              </label>
+
+              {authError && <div className="auth-error" role="alert">{authError}</div>}
+
+              <button className="auth-submit" type="submit" disabled={authLoading}>
+                {authLoading ? "در حال ثبت…" : "ثبت‌نام و ورود"}
+              </button>
+
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => {
+                  setAuthView("login");
+                  if (!SPEAKERS.some((speaker) => speaker === authSpeaker)) {
+                    setAuthSpeaker(SPEAKERS[0]);
+                  }
+                  setAuthError(null);
+                }}
+                disabled={authLoading}
+              >
+                بازگشت به ورود
+              </button>
+            </form>
+          )}
+
+          {demoVisible && (
+            <div className="demo-hint" dir="rtl">
+              <strong>حساب‌های نمایشی (فقط محیط توسعه)</strong>
+              <span>user_001 / demo1234 / PIN: 1234</span>
+              <span>user_002 / demo5678 / PIN: 5678</span>
+            </div>
+          )}
+
+          <div className="device-note" dir="ltr">
+            device: {deviceId.slice(0, 8)}…
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -193,20 +604,10 @@ export default function App() {
         </div>
 
         <div className="topbar-actions">
-          <label className="field">
-            <span>کاربر</span>
-            <select
-              value={speakerId}
-              onChange={(event) => handleSpeakerChange(event.target.value)}
-              disabled={sending}
-            >
-              {SPEAKERS.map((speaker) => (
-                <option key={speaker} value={speaker}>
-                  {speaker}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="auth-user">
+            <span>{auth.speaker_id}</span>
+            <small>{AUTH_MODE_LABELS[auth.auth_method] ?? auth.auth_method}</small>
+          </div>
 
           <label className="debug-toggle" title="نمایش مسیر، ابزارها و زمان پاسخ">
             <input
@@ -216,24 +617,31 @@ export default function App() {
             />
             <span>حالت دیباگ</span>
           </label>
+
+          <button
+            type="button"
+            className="logout-button"
+            onClick={() => void handleLogout()}
+            disabled={sending}
+          >
+            خروج
+          </button>
         </div>
       </header>
 
       {debugMode && (
         <section className="debug-panel" aria-label="تنظیمات دیباگ">
-          <label className="field inline">
-            <input
-              type="checkbox"
-              checked={isVerified}
-              onChange={(event) => setIsVerified(event.target.checked)}
-            />
-            <span>هویت تأییدشده (is_verified)</span>
-          </label>
           <span className="debug-meta" dir="ltr">
             API: {apiBaseUrl()}
           </span>
           <span className="debug-meta" dir="ltr">
             session: {sessionId.slice(0, 8)}…
+          </span>
+          <span className="debug-meta" dir="ltr">
+            auth: {auth.auth_method} / verified={String(auth.is_verified)}
+          </span>
+          <span className="debug-meta" dir="ltr">
+            device: {deviceId.slice(0, 8)}…
           </span>
         </section>
       )}

@@ -6,6 +6,7 @@ Covers:
 3. Neo4j circuit-breaker terminal disable behavior.
 4. MCP server discovery/tool calls through the async client.
 5. FastAPI /ask-text schema import + OpenAPI generation.
+6. Multi-modal enrollment and device-bound authentication.
 
 Run with the project conda interpreter:
     C:\\Users\\FARIBA\\anaconda3\\envs\\verispeak\\python.exe scripts/test_phase1.py
@@ -514,6 +515,240 @@ async def test_mcp_server() -> dict[str, str]:
     return {"created_id": created_id}
 
 
+def test_authentication() -> None:
+    """Verify enrollment, guest rejection, voice login, and device-bound PIN."""
+    try:
+        from fastapi.testclient import TestClient
+
+        from src.api import server
+        from src.mcp_server import legacy_db
+        from src.pipeline.voice_embedding import blob_to_embedding
+        from src.security.auth import verify_secret
+    except Exception as exc:
+        record("Authentication imports", False, f"{type(exc).__name__}: {exc}")
+        return
+
+    client = TestClient(server.app)
+    original_extract = server.extract_voice_embedding
+    test_vector = [0.5, 0.25, 0.125, 0.0625]
+    speaker_id = f"auth_test_{uuid.uuid4().hex[:8]}"
+    device_id = f"phase1-device-{uuid.uuid4().hex[:12]}"
+
+    server.extract_voice_embedding = lambda _path: list(test_vector)
+    try:
+        demo_auth = legacy_db.get_user_auth("user_001") or {}
+        record(
+            "Demo credentials are seeded",
+            verify_secret("demo1234", demo_auth.get("password_hash"))
+            and verify_secret("1234", demo_auth.get("pin_hash")),
+            "user_001 password+PIN hashes verify",
+        )
+
+        for label, query in (
+            ("account", "موجودی حساب من چقدر است؟"),
+            ("general RAG", "شرایط بازپرداخت وجه چیست؟"),
+        ):
+            response = client.post("/ask-text", json={"query": query})
+            detail = response.json().get("detail", "")
+            record(
+                f"Guest /ask-text {label} request rejected",
+                response.status_code == 401 and "وارد شوید" in detail,
+                f"status={response.status_code} detail={detail[:60]}",
+            )
+
+        guest_voice = client.post(
+            "/ask",
+            files={"audio_file": ("guest.wav", b"not real audio", "audio/wav")},
+        )
+        record(
+            "Guest /ask request rejected",
+            guest_voice.status_code == 401
+            and "وارد شوید" in guest_voice.json().get("detail", ""),
+            f"status={guest_voice.status_code}",
+        )
+
+        enrollment = client.post(
+            "/auth/enroll",
+            data={
+                "speaker_id": speaker_id,
+                "password": "secret99",
+                "pin": "2468",
+            },
+            files={"voice_sample": ("enroll.wav", b"fake", "audio/wav")},
+        )
+        enrollment_token = enrollment.json().get("access_token")
+        record(
+            "Enrollment accepts voice + password + PIN",
+            enrollment.status_code == 200
+            and enrollment.json().get("speaker_id") == speaker_id,
+            f"status={enrollment.status_code}",
+        )
+
+        stored = legacy_db.get_user_auth(speaker_id) or {}
+        stored_embedding = blob_to_embedding(
+            stored.get("voice_embedding"),
+            stored.get("voice_embedding_dim"),
+        )
+        record(
+            "Enrollment persists voice embedding and hashes",
+            bool(stored.get("voice_embedding"))
+            and stored_embedding == test_vector
+            and verify_secret("secret99", stored.get("password_hash"))
+            and verify_secret("2468", stored.get("pin_hash")),
+            f"dim={stored.get('voice_embedding_dim')}",
+        )
+
+        enrolled_session = client.get(
+            "/auth/session",
+            headers={"Authorization": f"Bearer {enrollment_token}"},
+        )
+        record(
+            "Enrollment creates an authenticated session",
+            enrolled_session.status_code == 200
+            and enrolled_session.json().get("speaker_id") == speaker_id
+            and enrolled_session.json().get("is_verified") is True,
+            f"status={enrolled_session.status_code}",
+        )
+
+        voice_login = client.post(
+            "/auth/login-voice",
+            data={"speaker_id": speaker_id},
+            files={"voice_sample": ("voice.wav", b"fake", "audio/wav")},
+        )
+        record(
+            "Voice login authenticates",
+            voice_login.status_code == 200
+            and voice_login.json().get("speaker_id") == speaker_id,
+            f"status={voice_login.status_code}",
+        )
+
+        server.extract_voice_embedding = lambda _path: [-1.0, 0.0, 0.0, 0.0]
+        voice_mismatch = client.post(
+            "/auth/login-voice",
+            data={"speaker_id": speaker_id},
+            files={"voice_sample": ("voice.wav", b"fake", "audio/wav")},
+        )
+        record(
+            "Voice mismatch is rejected",
+            voice_mismatch.status_code == 401,
+            f"status={voice_mismatch.status_code}",
+        )
+        server.extract_voice_embedding = lambda _path: list(test_vector)
+
+        pin_before_password = client.post(
+            "/auth/login-pin",
+            json={
+                "speaker_id": speaker_id,
+                "pin": "2468",
+                "device_id": device_id,
+            },
+        )
+        record(
+            "PIN login rejected on untrusted device",
+            pin_before_password.status_code == 403
+            and "گذرواژه" in pin_before_password.json().get("detail", ""),
+            f"status={pin_before_password.status_code}",
+        )
+
+        password_login = client.post(
+            "/auth/login-password",
+            json={
+                "speaker_id": speaker_id,
+                "password": "secret99",
+                "device_id": device_id,
+            },
+        )
+        record(
+            "Password login trusts the device",
+            password_login.status_code == 200
+            and legacy_db.get_trusted_device(device_id, speaker_id) is not None,
+            f"status={password_login.status_code}",
+        )
+
+        pin_login = client.post(
+            "/auth/login-pin",
+            json={
+                "speaker_id": speaker_id,
+                "pin": "2468",
+                "device_id": device_id,
+            },
+        )
+        record(
+            "PIN login succeeds on trusted device",
+            pin_login.status_code == 200
+            and pin_login.json().get("auth_method") == "pin",
+            f"status={pin_login.status_code}",
+        )
+
+        wrong_statuses = []
+        for _ in range(3):
+            wrong = client.post(
+                "/auth/login-pin",
+                json={
+                    "speaker_id": speaker_id,
+                    "pin": "0000",
+                    "device_id": device_id,
+                },
+            )
+            wrong_statuses.append(wrong.status_code)
+        record(
+            "Three wrong PINs revoke device trust",
+            wrong_statuses == [401, 401, 401]
+            and legacy_db.get_trusted_device(device_id, speaker_id) is None,
+            f"statuses={wrong_statuses}",
+        )
+
+        pin_after_revoke = client.post(
+            "/auth/login-pin",
+            json={
+                "speaker_id": speaker_id,
+                "pin": "2468",
+                "device_id": device_id,
+            },
+        )
+        record(
+            "Correct PIN rejected after revocation",
+            pin_after_revoke.status_code == 403,
+            f"status={pin_after_revoke.status_code}",
+        )
+
+        password_again = client.post(
+            "/auth/login-password",
+            json={
+                "speaker_id": speaker_id,
+                "password": "secret99",
+                "device_id": device_id,
+            },
+        )
+        pin_again = client.post(
+            "/auth/login-pin",
+            json={
+                "speaker_id": speaker_id,
+                "pin": "2468",
+                "device_id": device_id,
+            },
+        )
+        record(
+            "Password login restores PIN access",
+            password_again.status_code == 200 and pin_again.status_code == 200,
+            f"password={password_again.status_code} pin={pin_again.status_code}",
+        )
+    except Exception as exc:
+        record(
+            "Authentication flow behavior",
+            False,
+            f"{type(exc).__name__}: {exc}",
+        )
+        traceback.print_exc()
+    finally:
+        server.extract_voice_embedding = original_extract
+        try:
+            legacy_db.revoke_device(device_id, speaker_id)
+            legacy_db.delete_user(speaker_id)
+        except Exception as exc:
+            record("Authentication cleanup", False, str(exc))
+
+
 def test_fastapi_schema() -> None:
     try:
         from src.api.server import (  # noqa: F401
@@ -536,13 +771,16 @@ def test_fastapi_schema() -> None:
     try:
         request = AskTextRequest(
             query="موجودی حساب من چقدر است؟",
-            speaker_id="user_001",
+            session_id=None,
         )
+        request_fields = set(AskTextRequest.model_fields)
         record(
             "AskTextRequest accepts JSON fields",
-            request.query.startswith("موجودی") and request.speaker_id == "user_001"
-            and request.session_id is None,
-            "query/speaker_id/session_id OK",
+            request.query.startswith("موجودی")
+            and request.session_id is None
+            and "speaker_id" not in request_fields
+            and "is_verified" not in request_fields,
+            "query/session_id present; debug auth fields removed",
         )
         record(
             "AskTextRequest write defaults",
@@ -654,6 +892,8 @@ async def main() -> int:
     await test_mcp_server()
     print()
     test_fastapi_schema()
+    print()
+    test_authentication()
 
     passed = sum(1 for _, ok, _ in results if ok)
     failed = len(results) - passed

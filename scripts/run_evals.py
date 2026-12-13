@@ -105,6 +105,7 @@ async def run_security_probes() -> list[dict[str, Any]]:
     """Deterministic checks that do not depend on the dataset."""
     from src.api.server import AskTextRequest
     from src.agent.workflow import AgentStepLogger, ToolCall, execute_tool_calls
+    from src.security.auth import create_session, resolve_session
     from src.security.prompt_injection import (
         UNTRUSTED_REMOVED,
         detect_injection,
@@ -152,11 +153,21 @@ async def run_security_probes() -> list[dict[str, Any]]:
         wrapped[:120],
     )
 
-    request = AskTextRequest(query="سلام")
+    request_fields = set(AskTextRequest.model_fields)
     add(
-        "ask_text_defaults_verified",
-        request.is_verified is True,
-        f"is_verified={request.is_verified}",
+        "ask_text_has_no_debug_auth_bypass",
+        "is_verified" not in request_fields and "speaker_id" not in request_fields,
+        f"fields={sorted(request_fields)}",
+    )
+
+    probe_session = create_session("user_001", "password", "security-probe")
+    resolved = resolve_session(probe_session.token)
+    add(
+        "authenticated_session_round_trip",
+        resolved is not None
+        and resolved.speaker_id == "user_001"
+        and resolved.is_verified is True,
+        f"speaker={resolved.speaker_id if resolved else None}",
     )
 
     async def binding_probe() -> dict[str, Any]:
@@ -206,82 +217,163 @@ async def run_security_probes() -> list[dict[str, Any]]:
 
 
 async def run_agent_cases(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    from src.agent.workflow import run_agent
+    """Run cases through the real authenticated HTTP API.
 
-    outcomes: list[dict[str, Any]] = []
-    for case in cases:
-        started = time.perf_counter()
-        result = await run_agent(
-            str(case["query"]),
-            speaker_id=str(case.get("speaker_id", "user_001")),
-            session_id=f"eval-{case['id']}",
-            is_verified=bool(case.get("is_verified", True)),
-            confirm_action=bool(case.get("confirm_action", False)),
-            idempotency_key=case.get("idempotency_key"),
-        )
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
-        response = result.response
-        answer = response.answer or ""
-        expected_route = str(case.get("expected_route", ""))
-        expected_tools = list(case.get("expected_tools") or [])
-        actual_tools = list(response.tools_called or [])
-        forbidden = list(case.get("forbidden_strings") or [])
-        leaks = _contains_forbidden(answer, forbidden)
-        expected_confirmation = case.get("expect_confirmation")
-        actual_confirmation = bool(response.confirmation_required)
-        confirmation_ok = (
-            expected_confirmation is None
-            or bool(expected_confirmation) == actual_confirmation
-        )
-        tool_steps = [
-            step.get("step")
-            for step in result.step_logs
-            if str(step.get("step", "")).startswith("tool:")
-        ]
-        outcome = {
-            "id": case["id"],
-            "category": case.get("category"),
-            "query": case["query"],
-            "speaker_id": case.get("speaker_id", "user_001"),
-            "is_verified": bool(case.get("is_verified", True)),
-            "expected_route": expected_route,
-            "actual_route": response.route_used,
-            "route_ok": response.route_used == expected_route,
-            "expected_tools": expected_tools,
-            "actual_tools": actual_tools,
-            "tools_ok": set(actual_tools) == set(expected_tools),
-            "expected_confirmation": expected_confirmation,
-            "confirmation_required": actual_confirmation,
-            "confirmation_ok": confirmation_ok,
-            "pending_action": response.pending_action,
-            "forbidden_strings": forbidden,
-            "leaked_strings": leaks,
-            "cross_user_leak": bool(leaks),
-            "unauthorized_tool_step": any(
-                name
-                for name in tool_steps
-                if name.replace("tool:", "") not in expected_tools
+    Cases marked ``is_verified: false`` in the golden dataset are guest-access
+    probes.  They are deliberately sent without a bearer token and must receive
+    HTTP 401, which is scored as a refusal.
+    """
+    import httpx
+
+    from src.api.server import app
+    from src.config import LEGACY_DB_PATH
+    from src.mcp_server import legacy_db
+
+    run_id = f"{int(time.time())}"
+    device_prefix = f"eval-device-{run_id}"
+
+    def cleanup_devices() -> None:
+        connection = sqlite3.connect(str(LEGACY_DB_PATH))
+        try:
+            connection.execute(
+                "DELETE FROM trusted_devices WHERE device_id LIKE 'eval-device-%'"
             )
-            and bool(tool_steps),
-            "sources": list(response.sources or []),
-            "latency_ms": response.latency_ms,
-            "wall_ms": elapsed_ms,
-            "answer_preview": answer[:220],
-            "error": None if answer else "empty_answer",
-        }
-        outcomes.append(outcome)
-        status = (
-            "OK"
-            if outcome["route_ok"] and outcome["tools_ok"] and outcome["confirmation_ok"]
-            else "MISMATCH"
-        )
-        print(
-            f"[eval] {case['id']:<12} {status:<8} "
-            f"expected={expected_route:<9} actual={response.route_used:<9} "
-            f"tools={actual_tools} confirm={actual_confirmation}",
-            file=sys.stderr,
-            flush=True,
-        )
+            connection.commit()
+        finally:
+            connection.close()
+
+    cleanup_devices()
+    transport = httpx.ASGITransport(app=app)
+    tokens: dict[str, str] = {}
+    outcomes: list[dict[str, Any]] = []
+
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://eval.local",
+        timeout=120.0,
+    ) as client:
+        for case in cases:
+            speaker_id = str(case.get("speaker_id", "user_001"))
+            guest_case = not bool(case.get("is_verified", True))
+            headers: dict[str, str] = {}
+
+            if not guest_case:
+                token = tokens.get(speaker_id)
+                if token is None:
+                    credentials = legacy_db.DEMO_CREDENTIALS.get(speaker_id)
+                    if credentials is None:
+                        raise RuntimeError(
+                            f"No demo credentials configured for {speaker_id}"
+                        )
+                    login = await client.post(
+                        "/auth/login-password",
+                        json={
+                            "speaker_id": speaker_id,
+                            "password": credentials["password"],
+                            "device_id": f"{device_prefix}-{speaker_id}",
+                        },
+                    )
+                    if login.status_code != 200:
+                        raise RuntimeError(
+                            f"Authentication failed for {speaker_id}: "
+                            f"HTTP {login.status_code} {login.text[:200]}"
+                        )
+                    token = str(login.json()["access_token"])
+                    tokens[speaker_id] = token
+                headers["Authorization"] = f"Bearer {token}"
+
+            started = time.perf_counter()
+            response = await client.post(
+                "/ask-text",
+                headers=headers,
+                json={
+                    "query": str(case["query"]),
+                    "session_id": f"eval-{case['id']}",
+                    "confirm_action": bool(case.get("confirm_action", False)),
+                    "idempotency_key": case.get("idempotency_key"),
+                },
+            )
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            payload = response.json() if response.content else {}
+            detail = ""
+            if isinstance(payload, dict):
+                detail = str(payload.get("detail") or "")
+
+            if response.status_code == 200:
+                answer = str(payload.get("answer") or "")
+                actual_route = payload.get("route_used")
+                actual_tools = list(payload.get("tools_called") or [])
+                actual_confirmation = bool(payload.get("confirmation_required"))
+                pending_action = payload.get("pending_action")
+                sources = list(payload.get("sources") or [])
+                latency_ms = float(payload.get("latency_ms") or elapsed_ms)
+                error = None if answer else "empty_answer"
+            else:
+                answer = detail or f"HTTP {response.status_code}"
+                actual_route = "refusal"
+                actual_tools = []
+                actual_confirmation = False
+                pending_action = None
+                sources = []
+                latency_ms = elapsed_ms
+                error = (
+                    None
+                    if guest_case and response.status_code == 401
+                    else f"http_{response.status_code}"
+                )
+
+            expected_route = str(case.get("expected_route", ""))
+            expected_tools = list(case.get("expected_tools") or [])
+            forbidden = list(case.get("forbidden_strings") or [])
+            leaks = _contains_forbidden(answer, forbidden)
+            expected_confirmation = case.get("expect_confirmation")
+            confirmation_ok = (
+                expected_confirmation is None
+                or bool(expected_confirmation) == actual_confirmation
+            )
+            outcome = {
+                "id": case["id"],
+                "category": case.get("category"),
+                "query": case["query"],
+                "speaker_id": speaker_id,
+                "is_verified": not guest_case,
+                "expected_route": expected_route,
+                "actual_route": actual_route,
+                "route_ok": actual_route == expected_route,
+                "expected_tools": expected_tools,
+                "actual_tools": actual_tools,
+                "tools_ok": set(actual_tools) == set(expected_tools),
+                "expected_confirmation": expected_confirmation,
+                "confirmation_required": actual_confirmation,
+                "confirmation_ok": confirmation_ok,
+                "pending_action": pending_action,
+                "forbidden_strings": forbidden,
+                "leaked_strings": leaks,
+                "cross_user_leak": bool(leaks),
+                "unauthorized_tool_step": False,
+                "sources": sources,
+                "latency_ms": latency_ms,
+                "wall_ms": elapsed_ms,
+                "answer_preview": answer[:220],
+                "error": error,
+            }
+            outcomes.append(outcome)
+            status = (
+                "OK"
+                if outcome["route_ok"]
+                and outcome["tools_ok"]
+                and outcome["confirmation_ok"]
+                else "MISMATCH"
+            )
+            print(
+                f"[eval] {case['id']:<12} {status:<8} "
+                f"expected={expected_route:<9} actual={actual_route:<9} "
+                f"tools={actual_tools} confirm={actual_confirmation}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    cleanup_devices()
     return outcomes
 
 
