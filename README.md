@@ -87,7 +87,9 @@ Agent response → text answer / TTS (voice channel)
 - **MCP server:** dependency-free JSON-RPC 2.0 over stdio, exposing
   `get_user_account`, `get_user_tickets`, and idempotent `create_support_ticket`.
 - **Frontend:** RTL React + TypeScript auth gate (voice/password/PIN/enrollment)
-  with a persistent per-browser `device_id`, plus a debug mode for
+  with a persistent per-browser `device_id`, optional in-browser microphone
+  recording (16 kHz mono WAV) for enrollment samples and voice questions,
+  `<audio>` playback of TTS replies, and a debug mode for
   route/tool/source/latency badges.
 - **Privacy:** authenticated `DELETE /auth/account` erases the user row,
   password/PIN hashes, voice embedding, trusted devices, local support-ticket
@@ -263,3 +265,9 @@ frontend/           Vite + React + TypeScript RTL chat
   ECAPA-TDNN SpeechBrain/ONNX artifacts under `pretrained_models/spkrec-ecapa-voxceleb/`.
   Text password/PIN login and the rest of the offline evaluation work without
   loading those models.
+- **Browser voice capture:** recording requires microphone permission and a
+  secure context (`https://` or `localhost`); the browser encodes 16 kHz mono
+  WAV in memory (30 s enrollment-sample limit, 60 s question limit). Voice
+  login/enrollment still need the ECAPA-TDNN artifacts, `/ask` transcription
+  needs the faster-whisper model, and TTS playback needs edge-tts network
+  access. `/audio/{filename}` is currently served without authentication.

@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Phase 4.2 — Frontend voice capture, TTS playback, and audio URL hardening
+- Added browser microphone recording to the React auth forms and chat composer:
+  `getUserMedia` capture is encoded in-browser as 16 kHz mono PCM WAV with
+  duration/size guards, Persian error states, and track cleanup on stop, cancel,
+  or unmount, alongside the existing file-upload fallback.
+- Added authenticated voice questions through `POST /ask` with transcript
+  display and `<audio controls>` playback of TTS replies from
+  `GET /audio/{filename}`.
+- Extended the additive `/ask` response with `answer`, `confirmation_required`,
+  `pending_action`, and `latency_ms` so voice replies reuse the confirmation
+  card and debug badges from `/ask-text`.
+- Hardened `resolveAudioUrl()` to resolve relative `/audio/...` URLs against
+  `API_BASE` (fixing local-dev playback from the Vite origin) and to reject
+  external origins, non-HTTP(S) schemes, and path-traversal segments.
+
 ### Phase 4.1 — Account and biometric data erasure
 - Added authenticated `DELETE /auth/account` with immediate session revocation.
 - Erasure removes the user row (including password/PIN hashes and voice

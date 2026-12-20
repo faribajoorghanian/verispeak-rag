@@ -132,20 +132,65 @@ export async function askVoice(
   return parseResponse<AskVoiceResponse>(response);
 }
 
+function hasTraversalSegments(value: string): boolean {
+  const path = value.split(/[?#]/, 1)[0];
+  return path.split(/[\\/]/).some((segment) => {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return true;
+    }
+    return (
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\")
+    );
+  });
+}
+
 export function resolveAudioUrl(audioUrl: string | null | undefined): string | null {
-  if (!audioUrl) {
+  if (!audioUrl || hasTraversalSegments(audioUrl)) {
     return null;
   }
 
   try {
-    const base = new URL(API_BASE || "/", window.location.origin);
+    const base = new URL(`${API_BASE || ""}/`, window.location.origin);
+    if (base.protocol !== "http:" && base.protocol !== "https:") {
+      return null;
+    }
+
     const resolved = new URL(audioUrl, base);
+    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
+      return null;
+    }
     if (resolved.origin !== base.origin) {
+      return null;
+    }
+    if (resolved.username || resolved.password) {
       return null;
     }
     if (!resolved.pathname.startsWith("/audio/")) {
       return null;
     }
+
+    const encodedName = resolved.pathname.slice("/audio/".length);
+    if (!encodedName || encodedName.includes("/")) {
+      return null;
+    }
+    const name = decodeURIComponent(encodedName);
+    if (
+      !name ||
+      name === "." ||
+      name === ".." ||
+      name.includes("/") ||
+      name.includes("\\") ||
+      name.includes("\0")
+    ) {
+      return null;
+    }
+
     return resolved.href;
   } catch {
     return null;
