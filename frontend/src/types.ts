@@ -28,6 +28,23 @@ export interface AskTextResponse {
   pending_action: PendingAction | null;
 }
 
+export interface AskVoiceResponse {
+  status: string;
+  transcript?: string | null;
+  answer?: string | null;
+  ai_response?: string | null;
+  audio_url?: string | null;
+  query_id?: string | null;
+  route_used?: RouteName | null;
+  tools_called?: string[];
+  sources?: string[];
+  latency_ms?: number | null;
+  confirmation_required?: boolean;
+  pending_action?: PendingAction | null;
+}
+
+export type AskResponse = AskTextResponse | AskVoiceResponse;
+
 export interface AuthSession {
   access_token: string;
   token_type: string;
@@ -76,7 +93,8 @@ export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
-  response?: AskTextResponse;
+  response?: AskResponse;
   confirmation?: Confirmation;
   pending?: boolean;
+  audioUrl?: string | null;
 }

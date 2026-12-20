@@ -94,12 +94,16 @@ app.add_middleware(
 class ProcessResponse(BaseModel):
     status: str
     transcript: str | None = None
+    answer: str | None = None
     ai_response: str | None = None
     audio_url: str | None = None
     query_id: str | None = None
     route_used: str | None = None
     tools_called: list[str] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=list)
+    latency_ms: float | None = None
+    confirmation_required: bool = False
+    pending_action: dict | None = None
 
 
 class TopDocumentInfo(BaseModel):
@@ -494,12 +498,16 @@ async def process_voice_query(
         return ProcessResponse(
             status=final_state.get("status", "accepted"),
             transcript=final_state.get("transcript"),
+            answer=final_state.get("ai_response"),
             ai_response=final_state.get("ai_response"),
             audio_url=audio_url,
             query_id=final_state.get("current_query_id"),
             route_used=agent.get("route_used"),
             tools_called=agent.get("tools_called", []),
             sources=agent.get("sources", []),
+            latency_ms=agent.get("latency_ms"),
+            confirmation_required=bool(agent.get("confirmation_required", False)),
+            pending_action=agent.get("pending_action"),
         )
 
     except LLMConfigurationError as exc:

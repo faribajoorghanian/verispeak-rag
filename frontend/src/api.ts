@@ -2,6 +2,7 @@ import type {
   AccountDeletionResponse,
   AskTextRequest,
   AskTextResponse,
+  AskVoiceResponse,
   AuthSession,
   AuthStatus,
   LoginPasswordRequest,
@@ -116,4 +117,37 @@ export async function askText(
   });
 
   return parseResponse<AskTextResponse>(response);
+}
+
+export async function askVoice(
+  token: string,
+  form: FormData
+): Promise<AskVoiceResponse> {
+  const response = await fetch(`${API_BASE}/ask`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form
+  });
+
+  return parseResponse<AskVoiceResponse>(response);
+}
+
+export function resolveAudioUrl(audioUrl: string | null | undefined): string | null {
+  if (!audioUrl) {
+    return null;
+  }
+
+  try {
+    const base = new URL(API_BASE || "/", window.location.origin);
+    const resolved = new URL(audioUrl, base);
+    if (resolved.origin !== base.origin) {
+      return null;
+    }
+    if (!resolved.pathname.startsWith("/audio/")) {
+      return null;
+    }
+    return resolved.href;
+  } catch {
+    return null;
+  }
 }

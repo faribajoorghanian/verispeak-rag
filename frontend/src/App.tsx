@@ -1,19 +1,27 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import {
   ApiError,
   apiBaseUrl,
   askText,
+  askVoice,
   deleteAccount,
   enroll,
   getSession,
   loginPassword,
   loginPin,
   loginVoice,
-  logout
+  logout,
+  resolveAudioUrl
 } from "./api";
+import {
+  formatSeconds,
+  isRecordingSupported,
+  startVoiceRecording
+} from "./audio";
+import type { VoiceRecorderHandle } from "./audio";
 import type {
-  AskTextResponse,
+  AskResponse,
   AuthSession,
   ChatMessage,
   Confirmation,
@@ -23,6 +31,8 @@ import type {
 const SPEAKERS = ["user_001", "user_002"] as const;
 const DEVICE_STORAGE_KEY = "verispeak_device_id";
 const TOKEN_STORAGE_KEY = "verispeak_access_token";
+const MAX_SAMPLE_SECONDS = 30;
+const MAX_QUERY_SECONDS = 60;
 
 const PRIORITY_LABELS: Record<string, string> = {
   low: "کم",
@@ -94,17 +104,181 @@ function ConfirmationCard({
   );
 }
 
-function DebugBadges({ response }: { response: AskTextResponse }) {
+function DebugBadges({ response }: { response: AskResponse }) {
+  const tools = response.tools_called ?? [];
+  const sources = response.sources ?? [];
+  const latency = response.latency_ms;
+
   return (
     <div className="debug-badges" dir="ltr">
-      <span className="badge route">route: {response.route_used}</span>
+      <span className="badge route">route: {response.route_used ?? "—"}</span>
       <span className="badge">
-        tools: {response.tools_called.length ? response.tools_called.join(", ") : "—"}
+        tools: {tools.length ? tools.join(", ") : "—"}
       </span>
       <span className="badge">
-        sources: {response.sources.length ? response.sources.join(", ") : "—"}
+        sources: {sources.length ? sources.join(", ") : "—"}
       </span>
-      <span className="badge latency">{response.latency_ms.toFixed(0)} ms</span>
+      {typeof latency === "number" && (
+        <span className="badge latency">{latency.toFixed(0)} ms</span>
+      )}
+    </div>
+  );
+}
+
+function AudioPlayer({ src }: { src: string }) {
+  const resolved = resolveAudioUrl(src);
+  if (!resolved) {
+    return <span className="audio-unavailable">پخش صدا در دسترس نیست.</span>;
+  }
+  return (
+    <audio className="audio-player" controls preload="none" src={resolved}>
+      مرورگر شما از پخش صدا پشتیبانی نمی‌کند.
+    </audio>
+  );
+}
+
+function VoiceSampleField({
+  file,
+  disabled,
+  onChange
+}: {
+  file: File | null;
+  disabled: boolean;
+  onChange: (file: File | null) => void;
+}) {
+  const [recording, setRecording] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const recorderRef = useRef<VoiceRecorderHandle | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      recorderRef.current?.cancel();
+      recorderRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!file) {
+      setPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  async function toggleRecording(): Promise<void> {
+    if (disabled || starting) {
+      return;
+    }
+    if (recording) {
+      recorderRef.current?.stop();
+      return;
+    }
+    if (recorderRef.current) {
+      return;
+    }
+
+    setError(null);
+    setSeconds(0);
+    setStarting(true);
+    try {
+      const handle = await startVoiceRecording({
+        maxDurationSec: MAX_SAMPLE_SECONDS,
+        onTick: (elapsed) => setSeconds(elapsed),
+        onComplete: (recorded) => {
+          recorderRef.current = null;
+          setRecording(false);
+          setSeconds(0);
+          onChange(recorded);
+        },
+        onError: (message) => {
+          recorderRef.current = null;
+          setRecording(false);
+          setSeconds(0);
+          setError(message);
+        }
+      });
+      if (!mountedRef.current) {
+        handle.cancel();
+        return;
+      }
+      recorderRef.current = handle;
+      setRecording(true);
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "شروع ضبط صدا ممکن نشد."
+      );
+    } finally {
+      if (mountedRef.current) {
+        setStarting(false);
+      }
+    }
+  }
+
+  return (
+    <div className="voice-field">
+      <div className="voice-actions">
+        <input
+          type="file"
+          accept="audio/*"
+          onChange={(event) => onChange(event.target.files?.[0] ?? null)}
+          disabled={disabled || recording || starting}
+        />
+        <button
+          type="button"
+          className={recording ? "record-button recording" : "record-button"}
+          onClick={() => void toggleRecording()}
+          disabled={disabled || starting || !isRecordingSupported()}
+          title={
+            isRecordingSupported()
+              ? "ضبط نمونهٔ صوتی با میکروفون"
+              : "مرورگر شما از ضبط صدا پشتیبانی نمی‌کند."
+          }
+        >
+          <span className="record-dot" aria-hidden="true" />
+          {starting
+            ? "در حال آماده‌سازی…"
+            : recording
+              ? "توقف ضبط"
+              : "ضبط با میکروفون"}
+        </button>
+      </div>
+
+      {recording && (
+        <div className="voice-timer" role="status">
+          در حال ضبط… {formatSeconds(seconds)} از {MAX_SAMPLE_SECONDS} ثانیه
+        </div>
+      )}
+
+      {error && (
+        <div className="voice-error" role="alert">
+          {error}
+        </div>
+      )}
+
+      {file && previewUrl && (
+        <div className="voice-preview">
+          <audio controls preload="metadata" src={previewUrl} />
+          <div className="voice-preview-meta">
+            <span>{file.name}</span>
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => onChange(null)}
+              disabled={disabled}
+            >
+              حذف نمونه
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -133,6 +307,10 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
+  const [chatRecording, setChatRecording] = useState(false);
+  const [chatStarting, setChatStarting] = useState(false);
+  const [chatSeconds, setChatSeconds] = useState(0);
+  const chatRecorderRef = useRef<VoiceRecorderHandle | null>(null);
 
   useEffect(() => {
     const stored = sessionStorage.getItem(TOKEN_STORAGE_KEY);
@@ -168,6 +346,23 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    return () => {
+      chatRecorderRef.current?.cancel();
+      chatRecorderRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (auth) {
+      return;
+    }
+    chatRecorderRef.current?.cancel();
+    chatRecorderRef.current = null;
+    setChatRecording(false);
+    setChatSeconds(0);
+  }, [auth]);
 
   function completeAuthentication(nextAuth: AuthSession): void {
     sessionStorage.setItem(TOKEN_STORAGE_KEY, nextAuth.access_token);
@@ -323,7 +518,7 @@ export default function App() {
     options?: { confirmation?: Confirmation }
   ): Promise<void> {
     const query = rawQuery.trim();
-    if (!query || sending || !auth) {
+    if (!query || sending || chatRecording || !auth) {
       return;
     }
 
@@ -381,6 +576,128 @@ export default function App() {
     } finally {
       setSending(false);
     }
+  }
+
+  async function sendVoice(file: File): Promise<void> {
+    if (sending || !auth) {
+      return;
+    }
+
+    const userId = createId();
+    const assistantId = createId();
+    const userMessage: ChatMessage = {
+      id: userId,
+      role: "user",
+      text: "پیام صوتی"
+    };
+    const assistantMessage: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      text: "",
+      pending: true
+    };
+
+    setError(null);
+    setSending(true);
+    setMessages((current) => [...current, userMessage, assistantMessage]);
+
+    try {
+      const form = new FormData();
+      form.append("audio_file", file, file.name || "query.wav");
+      form.append("session_id", sessionId);
+
+      const response = await askVoice(auth.access_token, form);
+      const transcript = response.transcript?.trim() ?? "";
+      const answer = (response.answer ?? response.ai_response ?? "").trim();
+      const rejected = response.status === "rejected";
+
+      if (transcript) {
+        updateMessage(userId, { text: transcript });
+      }
+
+      const confirmation: Confirmation | undefined =
+        response.confirmation_required && response.pending_action
+          ? {
+              query: transcript,
+              pendingAction: response.pending_action as PendingAction
+            }
+          : undefined;
+
+      updateMessage(assistantId, {
+        text: rejected
+          ? "صدا شناسایی نشد. دوباره تلاش کنید."
+          : answer || "پاسخی دریافت نشد.",
+        pending: false,
+        response,
+        confirmation,
+        audioUrl: response.audio_url ?? null
+      });
+    } catch (caught) {
+      const message =
+        caught instanceof Error ? caught.message : "خطای نامشخص در ارتباط با سرور";
+      updateMessage(assistantId, {
+        text: `درخواست انجام نشد: ${message}`,
+        pending: false
+      });
+      if (caught instanceof ApiError && caught.status === 401) {
+        clearAuthentication();
+        setAuthError(message);
+      } else {
+        setError(message);
+      }
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function toggleChatRecording(): Promise<void> {
+    if (sending || chatStarting) {
+      return;
+    }
+    if (chatRecording) {
+      chatRecorderRef.current?.stop();
+      return;
+    }
+    if (!auth || chatRecorderRef.current) {
+      return;
+    }
+
+    setError(null);
+    setChatSeconds(0);
+    setChatStarting(true);
+    try {
+      const handle = await startVoiceRecording({
+        maxDurationSec: MAX_QUERY_SECONDS,
+        onTick: (elapsed) => setChatSeconds(elapsed),
+        onComplete: (file) => {
+          chatRecorderRef.current = null;
+          setChatRecording(false);
+          setChatSeconds(0);
+          void sendVoice(file);
+        },
+        onError: (message) => {
+          chatRecorderRef.current = null;
+          setChatRecording(false);
+          setChatSeconds(0);
+          setError(message);
+        }
+      });
+      chatRecorderRef.current = handle;
+      setChatRecording(true);
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "شروع ضبط صدا ممکن نشد."
+      );
+    } finally {
+      setChatStarting(false);
+    }
+  }
+
+  function cancelChatRecording(): void {
+    chatRecorderRef.current?.cancel();
+    chatRecorderRef.current = null;
+    setChatRecording(false);
+    setChatSeconds(0);
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
@@ -507,18 +824,14 @@ export default function App() {
               )}
 
               {authMode === "voice" && (
-                <label className="auth-field">
+                <div className="auth-field">
                   <span>نمونه صوتی</span>
-                  <input
-                    type="file"
-                    accept="audio/*"
-                    onChange={(event) =>
-                      setVoiceFile(event.target.files?.[0] ?? null)
-                    }
-                    required
+                  <VoiceSampleField
+                    file={voiceFile}
                     disabled={authLoading}
+                    onChange={setVoiceFile}
                   />
-                </label>
+                </div>
               )}
 
               {authError && <div className="auth-error" role="alert">{authError}</div>}
@@ -581,18 +894,14 @@ export default function App() {
                   disabled={authLoading}
                 />
               </label>
-              <label className="auth-field">
+              <div className="auth-field">
                 <span>نمونه صوتی</span>
-                <input
-                  type="file"
-                  accept="audio/*"
-                  onChange={(event) =>
-                    setVoiceFile(event.target.files?.[0] ?? null)
-                  }
-                  required
+                <VoiceSampleField
+                  file={voiceFile}
                   disabled={authLoading}
+                  onChange={setVoiceFile}
                 />
-              </label>
+              </div>
 
               {authError && <div className="auth-error" role="alert">{authError}</div>}
 
@@ -736,7 +1045,7 @@ export default function App() {
                   type="button"
                   key={suggestion}
                   onClick={() => void send(suggestion)}
-                  disabled={sending}
+                  disabled={sending || chatRecording}
                 >
                   {suggestion}
                 </button>
@@ -776,6 +1085,10 @@ export default function App() {
                 )}
               </div>
 
+              {message.role === "assistant" && message.audioUrl && (
+                <AudioPlayer src={message.audioUrl} />
+              )}
+
               {debugMode && message.role === "assistant" && message.response && (
                 <DebugBadges response={message.response} />
               )}
@@ -792,12 +1105,47 @@ export default function App() {
           placeholder="پرسش خود را بنویسید…"
           rows={1}
           maxLength={4000}
-          disabled={sending}
+          disabled={sending || chatRecording}
         />
-        <button type="submit" disabled={sending || !input.trim()}>
+        <button
+          type="button"
+          className={chatRecording ? "mic-button recording" : "mic-button"}
+          onClick={() => void toggleChatRecording()}
+          disabled={sending || chatStarting || !isRecordingSupported()}
+          aria-label={chatRecording ? "توقف ضبط صدا" : "ضبط پرسش صوتی"}
+          title={
+            isRecordingSupported()
+              ? chatRecording
+                ? "توقف و ارسال"
+                : "ضبط پرسش صوتی"
+              : "مرورگر شما از ضبط صدا پشتیبانی نمی‌کند."
+          }
+        >
+          {chatStarting ? "…" : chatRecording ? "■" : "🎤"}
+        </button>
+        <button
+          type="submit"
+          disabled={sending || chatRecording || !input.trim()}
+        >
           {sending ? "در حال ارسال…" : "ارسال"}
         </button>
       </form>
+
+      {chatRecording && (
+        <div className="recording-bar" role="status">
+          <span>
+            <span className="record-dot" aria-hidden="true" />
+            در حال ضبط… {formatSeconds(chatSeconds)} از {MAX_QUERY_SECONDS} ثانیه
+          </span>
+          <button
+            type="button"
+            className="link-button"
+            onClick={cancelChatRecording}
+          >
+            لغو
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="error-bar" role="alert">
