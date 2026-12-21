@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security hardening — routing, MCP auth, injection defenses, LLM timeouts
+- Fixed Persian ticket routing so viewing existing tickets («تیکت‌های من را باز کن») calls `get_user_tickets`, while ticket-creation desire phrases (e.g. «یک تیکت فوری برای مشکل پرداخت می‌خواهم») create a ticket with the extracted priority/subject; `تیکت جدید باز کن` still creates and ticket how-to questions still route to RAG.
+- Added HMAC-SHA256 short-lived capability tokens between `MCPClient` and `src/mcp_server/server.py` (`MCP_AUTH_SECRET`, or an ephemeral per-spawn secret), binding `speaker_id`, `is_verified`, expiry, scope, and allowed tools. MCP tool calls fail closed (`isError: true`) on missing, invalid, expired, unverified, mismatched-`speaker_id`, or out-of-scope tokens.
+- Hardened prompt-injection detection with Finglish transliteration patterns, zero-width/invisible stripping, spaced-character collapse, bounded strict Base64 inspection (no recursion), and indirect-RAG authority/bypass/secret-reveal neutralization.
+- Added `sanitize_output()` on final answers and ticket confirmations to redact internal prompt markers, other users' `user_\d+` IDs, API-key/Bearer-like secrets, and raw PBKDF2/hash-like blobs while preserving the authenticated speaker ID and normal responses.
+- Added optional `ENABLE_LLM_GUARD` (default `false`) low-temperature classifier on user input using the configured LLM timeout/retries. If the guard fails, times out, returns an unparseable verdict, or the key is missing, it fails open and deterministic checks remain authoritative.
+- Added `LLM_TIMEOUT_SECONDS` (default `25.0`) and `LLM_MAX_RETRIES` (default `2`) and wired them into `ChatGroq`.
+- Added Phase 1 regression tests for routing edge cases, MCP auth fail-closed behavior, injection obfuscation/Finglish/indirect RAG/output redaction, and LLM timeout/retry configuration.
+
 ### Phase 4.2 — Frontend voice capture, TTS playback, and audio URL hardening
 - Added browser microphone recording to the React auth forms and chat composer:
   `getUserMedia` capture is encoded in-browser as 16 kHz mono PCM WAV with

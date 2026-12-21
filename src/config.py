@@ -44,6 +44,14 @@ class Config:
     # LLM settings ----------------------------------------------------------
     GROQ_API_KEY = os.getenv("GROQ_API_KEY")
     LLM_MODEL_NAME = os.getenv("LLM_MODEL_NAME", "llama-3.3-70b-versatile")
+    LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "25.0"))
+    LLM_MAX_RETRIES = max(0, int(os.getenv("LLM_MAX_RETRIES", "2")))
+    ENABLE_LLM_GUARD = os.getenv("ENABLE_LLM_GUARD", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
     # Neo4j graph memory ----------------------------------------------------
     NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
@@ -79,6 +87,7 @@ class Config:
 
     # MCP -------------------------------------------------------------------
     MCP_SERVER_TIMEOUT = float(os.getenv("MCP_SERVER_TIMEOUT", "20.0"))
+    MCP_AUTH_SECRET = (os.getenv("MCP_AUTH_SECRET") or "").strip() or None
 
     @classmethod
     def has_llm_key(cls) -> bool:

@@ -24,6 +24,11 @@ import sys
 from typing import Any, Callable, Optional
 
 from src.mcp_server import legacy_db
+from src.mcp_server.auth import (
+    MCPAuthError,
+    get_auth_secret,
+    verify_capability_token,
+)
 
 SERVER_NAME = "verispeak-legacy-mcp"
 SERVER_VERSION = "1.0.0"
@@ -201,6 +206,42 @@ def _error_response(
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
+def _extract_capability_token(params: dict[str, Any]) -> Optional[str]:
+    meta = params.get("_meta")
+    if isinstance(meta, dict):
+        token = meta.get("mcp_auth") or meta.get("auth_token")
+        if isinstance(token, str) and token.strip():
+            return token.strip()
+    token = params.get("auth_token")
+    if isinstance(token, str) and token.strip():
+        return token.strip()
+    return None
+
+
+def _authorize_tool_call(
+    name: str, arguments: dict[str, Any], params: dict[str, Any]
+) -> Optional[str]:
+    token = _extract_capability_token(params)
+    if not token:
+        return "Unauthorized MCP tool call: missing capability token."
+    secret = get_auth_secret()
+    if not secret:
+        return "Unauthorized MCP tool call: MCP auth secret is not configured."
+    speaker_id = arguments.get("speaker_id")
+    if not isinstance(speaker_id, str) or not speaker_id.strip():
+        return "Unauthorized MCP tool call: speaker_id is required."
+    try:
+        verify_capability_token(
+            token,
+            secret,
+            tool_name=name,
+            speaker_id=speaker_id.strip(),
+        )
+    except MCPAuthError as exc:
+        return f"Unauthorized MCP tool call: {exc}."
+    return None
+
+
 def _handle_tools_call(params: dict[str, Any]) -> dict[str, Any]:
     name = params.get("name")
     if not isinstance(name, str) or not name:
@@ -213,6 +254,10 @@ def _handle_tools_call(params: dict[str, Any]) -> dict[str, Any]:
     handler = TOOL_HANDLERS.get(name)
     if handler is None:
         raise JsonRpcError(-32602, f"Unknown tool: {name}")
+
+    auth_error = _authorize_tool_call(name, arguments, params)
+    if auth_error is not None:
+        return _tool_error(auth_error)
 
     try:
         return handler(arguments)

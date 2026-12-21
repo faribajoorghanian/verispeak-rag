@@ -8,9 +8,15 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from src.config import Config, PROJECT_ROOT
+from src.mcp_server.auth import (
+    MCPAuthError,
+    generate_auth_secret,
+    get_auth_secret,
+    sign_capability_token,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +34,7 @@ class MCPClient:
 
     Usage::
 
-        async with MCPClient() as client:
+        async with MCPClient(speaker_id="user_001") as client:
             tools = await client.list_tools()
             account = await client.call_tool_json(
                 "get_user_account", {"speaker_id": "user_001"}
@@ -41,11 +47,36 @@ class MCPClient:
         cwd: str | Path | None = None,
         timeout: float | None = None,
         env: Optional[dict[str, str]] = None,
+        speaker_id: Optional[str] = None,
+        is_verified: bool = True,
+        allowed_tools: Optional[Iterable[str]] = None,
+        auth_secret: Optional[str] = None,
+        token_ttl_seconds: float = 60.0,
     ) -> None:
         self.command = command or [sys.executable, "-m", "src.mcp_server.server"]
         self.cwd = Path(cwd) if cwd else PROJECT_ROOT
         self.timeout = timeout if timeout is not None else Config.MCP_SERVER_TIMEOUT
         self._env = dict(env or {})
+        self.speaker_id = (
+            str(speaker_id).strip() if speaker_id is not None else None
+        )
+        self.is_verified = bool(is_verified)
+        self.allowed_tools = (
+            tuple(sorted({str(tool).strip() for tool in allowed_tools if str(tool).strip()}))
+            if allowed_tools is not None
+            else None
+        )
+        self.token_ttl_seconds = max(0.001, float(token_ttl_seconds))
+        resolved_secret = (
+            auth_secret
+            or self._env.get("MCP_AUTH_SECRET")
+            or get_auth_secret()
+        )
+        self._auth_secret = (
+            str(resolved_secret).strip()
+            if resolved_secret and str(resolved_secret).strip()
+            else generate_auth_secret()
+        )
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._lock = asyncio.Lock()
         self._next_id = 0
@@ -71,6 +102,7 @@ class MCPClient:
 
         env = os.environ.copy()
         env.update(self._env)
+        env["MCP_AUTH_SECRET"] = self._auth_secret
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
 
@@ -205,9 +237,33 @@ class MCPClient:
     async def call_tool(
         self, name: str, arguments: Optional[dict[str, Any]] = None
     ) -> dict[str, Any]:
+        tool_arguments = dict(arguments or {})
+        bound_speaker_id = self.speaker_id
+        if not bound_speaker_id:
+            candidate = tool_arguments.get("speaker_id")
+            if isinstance(candidate, str) and candidate.strip():
+                bound_speaker_id = candidate.strip()
+        if not bound_speaker_id:
+            raise MCPError(
+                "MCPClient requires a speaker_id for authenticated tool calls"
+            )
+        try:
+            token = sign_capability_token(
+                self._auth_secret,
+                bound_speaker_id,
+                self.is_verified,
+                allowed_tools=self.allowed_tools,
+                ttl_seconds=self.token_ttl_seconds,
+            )
+        except MCPAuthError as exc:
+            raise MCPError(f"Failed to sign MCP capability token: {exc}") from exc
         result = await self._request(
             "tools/call",
-            {"name": name, "arguments": arguments or {}},
+            {
+                "name": name,
+                "arguments": tool_arguments,
+                "_meta": {"mcp_auth": token},
+            },
         )
         if result.get("isError"):
             raise MCPToolError(self._content_text(result) or f"Tool '{name}' failed")
