@@ -151,6 +151,31 @@ def _mark_graph_success() -> None:
     _GRAPH_BREAKER.record_success()
 
 
+class GraphUnavailableError(RuntimeError):
+    """Raised when graph memory is disabled or the circuit is unavailable."""
+
+
+async def fetch_speaker_analytics(speaker_id: str) -> dict[str, Any]:
+    """Fetch speaker analytics through the Neo4j circuit breaker."""
+    if not _graph_memory_available():
+        raise GraphUnavailableError("graph memory is unavailable")
+
+    try:
+        analytics = await asyncio.wait_for(
+            graph_service.get_speaker_analytics(speaker_id),
+            timeout=Config.NEO4J_OP_TIMEOUT,
+        )
+        _mark_graph_success()
+        return analytics
+    except Exception as exc:
+        logger.warning(
+            "Neo4j speaker analytics failed (%s); returning unavailable.",
+            type(exc).__name__,
+        )
+        _trip_graph_breaker()
+        raise GraphUnavailableError("graph memory is unavailable") from exc
+
+
 async def erase_speaker_graph_data(speaker_id: str) -> dict[str, int] | None:
     """Best-effort Neo4j erasure for one speaker, respecting the breaker."""
     if not _graph_memory_available():

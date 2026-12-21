@@ -674,7 +674,7 @@ def get_user_auth(
         row = connection.execute(
             """
             SELECT speaker_id, full_name, password_hash, pin_hash,
-                   voice_embedding, voice_embedding_dim, enrolled_at
+                   voice_embedding, voice_embedding_dim, status, enrolled_at
             FROM user_accounts
             WHERE speaker_id = ?
             """,
@@ -943,6 +943,13 @@ def erase_user_account(
             "DELETE FROM user_accounts WHERE speaker_id = ?",
             (speaker_id,),
         ).rowcount
+        if not users_deleted:
+            connection.rollback()
+            return {
+                "users_deleted": 0,
+                "trusted_devices_deleted": 0,
+                "tickets_deleted": 0,
+            }
         connection.commit()
     finally:
         connection.close()

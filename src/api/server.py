@@ -20,10 +20,11 @@ from pydantic import BaseModel, Field
 
 from src.agent.workflow import (
     AgentResponse,
+    GraphUnavailableError,
     build_graph,
     build_text_graph,
     erase_speaker_graph_data,
-    graph_service,
+    fetch_speaker_analytics,
 )
 from src.config import (
     ENROLLMENT_AUDIO,
@@ -36,8 +37,10 @@ from src.pipeline.voice_embedding import (
     blob_to_embedding,
     embedding_to_blob,
     extract_voice_embedding,
+    model_available,
 )
 from src.security.auth import (
+    ACTIVE_ACCOUNT_STATUS,
     AuthSession,
     VOICE_MATCH_THRESHOLD,
     cosine_similarity,
@@ -75,6 +78,10 @@ PIN_LOCKED_MESSAGE = (
     "برای ادامه دوباره با گذرواژه وارد شوید."
 )
 VOICE_MISMATCH_MESSAGE = "تأیید هویت صوتی ناموفق بود."
+ACCOUNT_INACTIVE_MESSAGE = "حساب کاربری فعال نیست."
+ACCOUNT_NOT_FOUND_MESSAGE = "حساب کاربری یافت نشد."
+GRAPH_UNAVAILABLE_MESSAGE = "سرویس حافظه گراف در دسترس نیست."
+VOICE_MODEL_UNAVAILABLE_MESSAGE = "سرویس تشخیص صدا در دسترس نیست."
 
 app = FastAPI(title="VeriSpeak RAG API")
 
@@ -186,6 +193,11 @@ def _bearer_token(authorization: str | None) -> str | None:
     return token.strip()
 
 
+def _reject_inactive_account(auth: dict | None) -> None:
+    if auth is not None and auth.get("status") != ACTIVE_ACCOUNT_STATUS:
+        raise HTTPException(status_code=403, detail=ACCOUNT_INACTIVE_MESSAGE)
+
+
 def require_session(
     authorization: str | None = Header(default=None),
 ) -> AuthSession:
@@ -197,6 +209,9 @@ def require_session(
             detail=AUTH_REQUIRED_MESSAGE,
             headers={"WWW-Authenticate": "Bearer"},
         )
+    auth = legacy_db.get_user_auth(session.speaker_id)
+    if auth is None or auth.get("status") != ACTIVE_ACCOUNT_STATUS:
+        raise HTTPException(status_code=403, detail=ACCOUNT_INACTIVE_MESSAGE)
     return session
 
 
@@ -261,7 +276,9 @@ async def enroll_user(
             detail="رمز باید دقیقاً چهار رقم باشد.",
         )
 
-    if legacy_db.get_user_auth(speaker_id) is not None:
+    existing_auth = legacy_db.get_user_auth(speaker_id)
+    if existing_auth is not None:
+        _reject_inactive_account(existing_auth)
         session = resolve_session(_bearer_token(authorization))
         if session is None or session.speaker_id != speaker_id:
             raise HTTPException(
@@ -300,6 +317,7 @@ def login_password(payload: LoginPasswordRequest):
     speaker_id = payload.speaker_id.strip()
     device_id = payload.device_id.strip()
     auth = legacy_db.get_user_auth(speaker_id)
+    _reject_inactive_account(auth)
     if auth is None or not verify_secret(payload.password, auth.get("password_hash")):
         raise HTTPException(status_code=401, detail=INVALID_CREDENTIALS_MESSAGE)
 
@@ -327,6 +345,7 @@ def login_pin(payload: LoginPinRequest):
         raise HTTPException(status_code=403, detail=DEVICE_NOT_TRUSTED_MESSAGE)
 
     auth = legacy_db.get_user_auth(speaker_id)
+    _reject_inactive_account(auth)
     if auth is None or not verify_secret(payload.pin, auth.get("pin_hash")):
         failure = legacy_db.record_pin_failure(device_id, speaker_id)
         if failure and failure.get("revoked"):
@@ -357,6 +376,7 @@ async def login_voice(
     auth = legacy_db.get_user_auth(speaker_id)
     if auth is None:
         raise HTTPException(status_code=401, detail=VOICE_MISMATCH_MESSAGE)
+    _reject_inactive_account(auth)
 
     enrolled = blob_to_embedding(
         auth.get("voice_embedding"),
@@ -367,11 +387,21 @@ async def login_voice(
             status_code=401,
             detail="برای این کاربر نمونه صوتی ثبت نشده است.",
         )
+    if not model_available():
+        raise HTTPException(
+            status_code=503,
+            detail=VOICE_MODEL_UNAVAILABLE_MESSAGE,
+        )
 
     try:
         candidate = await _embedding_from_upload(voice_sample, "voice-login")
     except Exception as exc:
         logger.exception("Voice login embedding failed: %s", exc)
+        if not model_available():
+            raise HTTPException(
+                status_code=503,
+                detail=VOICE_MODEL_UNAVAILABLE_MESSAGE,
+            ) from exc
         raise HTTPException(status_code=400, detail=VOICE_MISMATCH_MESSAGE) from exc
 
     score = cosine_similarity(enrolled, candidate)
@@ -419,6 +449,9 @@ async def delete_account(session: AuthSession = Depends(require_session)):
             status_code=500,
             detail="حذف حساب کاربری انجام نشد. لطفاً دوباره تلاش کنید.",
         ) from exc
+
+    if not deletion.get("users_deleted"):
+        raise HTTPException(status_code=404, detail=ACCOUNT_NOT_FOUND_MESSAGE)
 
     revoked_sessions = revoke_sessions_for_speaker(speaker_id)
     voice_files = delete_voice_artifacts(speaker_id)
@@ -579,13 +612,12 @@ async def get_speaker_analytics(
     if speaker_id != session.speaker_id:
         raise HTTPException(status_code=403, detail="دسترسی به کاربر دیگر مجاز نیست.")
     try:
-        analytics = await graph_service.get_speaker_analytics(speaker_id)
-        return analytics
-    except Exception as exc:
-        logger.error("Analytics API Error: %s", exc)
+        analytics = await fetch_speaker_analytics(speaker_id)
+    except GraphUnavailableError as exc:
         raise HTTPException(
-            status_code=500, detail="Failed to fetch speaker analytics"
+            status_code=503, detail=GRAPH_UNAVAILABLE_MESSAGE
         ) from exc
+    return analytics
 
 
 @app.get("/audio/{filename}")

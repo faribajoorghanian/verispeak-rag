@@ -531,11 +531,13 @@ def test_authentication() -> None:
 
     client = TestClient(server.app)
     original_extract = server.extract_voice_embedding
+    original_model_available = server.model_available
     test_vector = [0.5, 0.25, 0.125, 0.0625]
     speaker_id = f"auth_test_{uuid.uuid4().hex[:8]}"
     device_id = f"phase1-device-{uuid.uuid4().hex[:12]}"
 
     server.extract_voice_embedding = lambda _path: list(test_vector)
+    server.model_available = lambda: True
     try:
         demo_auth = legacy_db.get_user_auth("user_001") or {}
         record(
@@ -635,6 +637,20 @@ def test_authentication() -> None:
             f"status={voice_mismatch.status_code}",
         )
         server.extract_voice_embedding = lambda _path: list(test_vector)
+
+        server.model_available = lambda: False
+        voice_model_unavailable = client.post(
+            "/auth/login-voice",
+            data={"speaker_id": speaker_id},
+            files={"voice_sample": ("voice.wav", b"fake", "audio/wav")},
+        )
+        record(
+            "Voice login returns 503 when model artifacts are unavailable",
+            voice_model_unavailable.status_code == 503
+            and "صدا" in voice_model_unavailable.json().get("detail", ""),
+            f"status={voice_model_unavailable.status_code}",
+        )
+        server.model_available = lambda: True
 
         pin_before_password = client.post(
             "/auth/login-pin",
@@ -743,6 +759,7 @@ def test_authentication() -> None:
         traceback.print_exc()
     finally:
         server.extract_voice_embedding = original_extract
+        server.model_available = original_model_available
         try:
             legacy_db.revoke_device(device_id, speaker_id)
             legacy_db.delete_user(speaker_id)
@@ -894,6 +911,232 @@ def test_account_deletion() -> None:
             record("Account deletion cleanup", False, str(exc))
 
 
+def test_graph_analytics_unavailable() -> None:
+    """Verify analytics returns 503 when Neo4j is disabled or the breaker trips."""
+    try:
+        from fastapi.testclient import TestClient
+
+        from src.agent import workflow
+        from src.api import server
+        from src.config import Config
+        from src.security.auth import create_session, revoke_session
+    except Exception as exc:
+        record("Analytics imports", False, f"{type(exc).__name__}: {exc}")
+        return
+
+    client = TestClient(server.app)
+    original_enabled = Config.NEO4J_ENABLED
+    original_analytics = workflow.graph_service.get_speaker_analytics
+    token = create_session("user_001", "password", device_id="analytics-test").token
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        Config.NEO4J_ENABLED = False
+        workflow._reset_graph_breaker()
+        disabled = client.get("/analytics/speaker/user_001", headers=headers)
+        record(
+            "Analytics returns 503 when Neo4j is disabled",
+            disabled.status_code == 503
+            and "گراف" in disabled.json().get("detail", ""),
+            f"status={disabled.status_code}",
+        )
+
+        async def fail_analytics(_speaker_id: str):
+            raise ConnectionError("neo4j unavailable")
+
+        Config.NEO4J_ENABLED = True
+        workflow._reset_graph_breaker()
+        workflow.graph_service.get_speaker_analytics = fail_analytics
+        failed = client.get("/analytics/speaker/user_001", headers=headers)
+        record(
+            "Analytics returns 503 when the circuit breaker trips",
+            failed.status_code == 503
+            and workflow._GRAPH_BREAKER.consecutive_failures >= 1,
+            f"status={failed.status_code}",
+        )
+    except Exception as exc:
+        record(
+            "Analytics unavailable behavior",
+            False,
+            f"{type(exc).__name__}: {exc}",
+        )
+        traceback.print_exc()
+    finally:
+        workflow.graph_service.get_speaker_analytics = original_analytics
+        Config.NEO4J_ENABLED = original_enabled
+        workflow._reset_graph_breaker()
+        revoke_session(token)
+
+
+def test_account_status_and_missing_deletion() -> None:
+    """Verify inactive accounts get 403 and missing-row deletion gets 404."""
+    try:
+        from fastapi.testclient import TestClient
+
+        from src.api import server
+        from src.config import LEGACY_DB_PATH
+        from src.mcp_server import legacy_db
+    except Exception as exc:
+        record("Account status imports", False, f"{type(exc).__name__}: {exc}")
+        return
+
+    client = TestClient(server.app)
+    original_extract = server.extract_voice_embedding
+    original_model_available = server.model_available
+    original_erase = legacy_db.erase_user_account
+    test_vector = [0.5, 0.25, 0.125, 0.0625]
+    speaker_id = f"status_test_{uuid.uuid4().hex[:8]}"
+    device_id = f"status-device-{uuid.uuid4().hex[:12]}"
+
+    server.extract_voice_embedding = lambda _path: list(test_vector)
+    server.model_available = lambda: True
+    try:
+        enrollment = client.post(
+            "/auth/enroll",
+            data={
+                "speaker_id": speaker_id,
+                "password": "status-pass",
+                "pin": "8642",
+            },
+            files={"voice_sample": ("status.wav", b"fake", "audio/wav")},
+        )
+        token = enrollment.json().get("access_token")
+        record(
+            "Status test user enrolled",
+            enrollment.status_code == 200,
+            f"status={enrollment.status_code}",
+        )
+
+        active_login = client.post(
+            "/auth/login-password",
+            json={
+                "speaker_id": speaker_id,
+                "password": "status-pass",
+                "device_id": device_id,
+            },
+        )
+        record(
+            "Status test password login works while active",
+            active_login.status_code == 200,
+            f"status={active_login.status_code}",
+        )
+
+        connection = sqlite3.connect(str(LEGACY_DB_PATH))
+        try:
+            connection.execute(
+                "UPDATE user_accounts SET status = 'suspended' WHERE speaker_id = ?",
+                (speaker_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        password_inactive = client.post(
+            "/auth/login-password",
+            json={
+                "speaker_id": speaker_id,
+                "password": "status-pass",
+                "device_id": device_id,
+            },
+        )
+        record(
+            "Suspended account password login rejected with 403",
+            password_inactive.status_code == 403,
+            f"status={password_inactive.status_code}",
+        )
+
+        pin_inactive = client.post(
+            "/auth/login-pin",
+            json={
+                "speaker_id": speaker_id,
+                "pin": "8642",
+                "device_id": device_id,
+            },
+        )
+        record(
+            "Suspended account PIN login rejected with 403",
+            pin_inactive.status_code == 403,
+            f"status={pin_inactive.status_code}",
+        )
+
+        voice_inactive = client.post(
+            "/auth/login-voice",
+            data={"speaker_id": speaker_id},
+            files={"voice_sample": ("voice.wav", b"fake", "audio/wav")},
+        )
+        record(
+            "Suspended account voice login rejected with 403",
+            voice_inactive.status_code == 403,
+            f"status={voice_inactive.status_code}",
+        )
+
+        session_inactive = client.get(
+            "/auth/session",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        record(
+            "Suspended account session rejected with 403",
+            session_inactive.status_code == 403,
+            f"status={session_inactive.status_code}",
+        )
+
+        missing_result = legacy_db.erase_user_account(
+            f"missing_{uuid.uuid4().hex[:8]}"
+        )
+        record(
+            "Erasing a missing user row deletes no rows",
+            missing_result.get("users_deleted") == 0,
+            f"users_deleted={missing_result.get('users_deleted')}",
+        )
+
+        connection = sqlite3.connect(str(LEGACY_DB_PATH))
+        try:
+            connection.execute(
+                "UPDATE user_accounts SET status = 'active' WHERE speaker_id = ?",
+                (speaker_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        def fake_missing_erase(_speaker_id: str) -> dict[str, int]:
+            return {
+                "users_deleted": 0,
+                "trusted_devices_deleted": 0,
+                "tickets_deleted": 0,
+            }
+
+        legacy_db.erase_user_account = fake_missing_erase
+        try:
+            missing_delete = client.delete(
+                "/auth/account",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        finally:
+            legacy_db.erase_user_account = original_erase
+        record(
+            "Deleting a missing user row returns 404",
+            missing_delete.status_code == 404
+            and "یافت نشد" in missing_delete.json().get("detail", ""),
+            f"status={missing_delete.status_code}",
+        )
+    except Exception as exc:
+        record(
+            "Account status and missing deletion behavior",
+            False,
+            f"{type(exc).__name__}: {exc}",
+        )
+        traceback.print_exc()
+    finally:
+        legacy_db.erase_user_account = original_erase
+        server.extract_voice_embedding = original_extract
+        server.model_available = original_model_available
+        try:
+            legacy_db.revoke_device(device_id, speaker_id)
+            legacy_db.delete_user(speaker_id)
+        except Exception as exc:
+            record("Account status cleanup", False, str(exc))
+
+
 def test_fastapi_schema() -> None:
     try:
         from src.api.server import (  # noqa: F401
@@ -1041,6 +1284,10 @@ async def main() -> int:
     test_authentication()
     print()
     test_account_deletion()
+    print()
+    test_graph_analytics_unavailable()
+    print()
+    test_account_status_and_missing_deletion()
 
     passed = sum(1 for _, ok, _ in results if ok)
     failed = len(results) - passed
