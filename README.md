@@ -63,6 +63,11 @@ Agent response → text answer / TTS (voice channel)
 - **MCP tool authorization** injects the session's `speaker_id` server-side.
   Tool arguments produced by the LLM can never override it. Unverified contexts
   are blocked before reaching the MCP server.
+- **Scoped MCP capability auth & output hygiene.** MCP calls use short-lived
+  HMAC-SHA256 capability tokens bound to the speaker, verification state, and
+  requested tool scope, with fail-closed server validation. Prompt-injection
+  scanning covers Persian/English, Finglish/obfuscation, and indirect retrieved
+  content; generated answers are sanitized for secrets and cross-user IDs.
 - **Prompt-injection defense** scans Persian/English input, anchors override
   detection to system/instruction nouns, blocks cross-user requests,
   neutralizes suspicious retrieved chunks, and wraps retrieved/tool content in
@@ -81,7 +86,10 @@ Agent response → text answer / TTS (voice channel)
 - **Voice pipeline:** ECAPA-TDNN speaker verification, faster-whisper ASR,
   edge-tts synthesis.
 - **Agent:** LangGraph routing across `rag`, `mcp_tool`, `hybrid`, and `refusal`
-  with Pydantic v2 structured output and step-level latency logs.
+  with Pydantic v2 structured output and step-level latency logs. Groq calls
+  use explicit timeouts/retries (`LLM_TIMEOUT_SECONDS=25.0`,
+  `LLM_MAX_RETRIES=2`) plus an optional secondary guard
+  (`ENABLE_LLM_GUARD=false` by default).
 - **Hybrid retrieval:** Persian normalization, dense Chroma retrieval, BM25,
   and RRF with configurable `RAG_MODE` (`dense`, `normalized_dense`, `hybrid`).
 - **MCP server:** dependency-free JSON-RPC 2.0 over stdio, exposing
@@ -224,50 +232,17 @@ scripts/            smoke tests and evaluation harness
 frontend/           Vite + React + TypeScript RTL chat
 ```
 
-## Known Limitations & Roadmap
+## Roadmap
 
-- **Voice spoofing/replay:** ECAPA-TDNN is a verification model, not an
-  anti-spoofing model. Production should add liveness detection, replay
-  detection (e.g. AASIST), and challenge phrases.
-- **Latency:** TTS currently synthesizes the completed answer. Sentence-level
-  streaming TTS would reduce time-to-first-audio.
-- **Scale:** caching/rate limiting (Redis) and analytical observability
-  (ClickHouse/Langfuse) are not yet deployed; tool calls use a demo SQLite
-  legacy system. Production should migrate the operational store to
-  **PostgreSQL with versioned migrations (Alembic) and automated backups**.
-- **Biometric privacy:** authenticated `DELETE /auth/account` supports user
-  erasure of the account row, password/PIN hashes, voice embedding, trusted
-  devices, and best-effort graph history. Production deployments should add
-  **encryption at rest for voice embeddings**, PII log redaction, and formal
-  PDPA/GDPR retention policies.
-- **Clarification:** STT confidence is not yet used to trigger clarification
-  questions for noisy audio.
-- **Evaluation:** the 42-case golden set is realistic but synthetic. Expand it
-  with anonymized production traffic, human relevance labels, and per-intent
-  slices. `normalized_dense` currently ties `dense`; revisit with noisier
-  queries.
-- **Prompt-injection coverage:** override rules are context-anchored and
-  guarded by benign ticket/question edge cases, but paraphrased or semantic
-  attacks still need a trained classifier or LLM judge.
-- **LLM dependency:** Groq is external. Without a key, retrieval and tools still
-  work, but answers fall back to a weaker extractive response.
-- **Session storage:** bearer sessions live in process memory and expire after
-  8 hours; restarting the API invalidates them. A production deployment should
-  use a shared session store (Redis) and TLS.
-- **Device binding:** `device_id` is a browser-generated localStorage value.
-  Password login trusts it and PIN login requires it, but it is not hardware
-  attestation. High-assurance deployments should add WebAuthn/passkeys and
-  server-side rate limiting.
-- **Demo credentials:** `user_001`/`user_002` use documented demo passwords and
-  PINs for local evaluation. Disable or rotate them before any public
-  deployment.
-- **Voice model artifacts:** voice enrollment/login require the local
-  ECAPA-TDNN SpeechBrain/ONNX artifacts under `pretrained_models/spkrec-ecapa-voxceleb/`.
-  Text password/PIN login and the rest of the offline evaluation work without
-  loading those models.
-- **Browser voice capture:** recording requires microphone permission and a
-  secure context (`https://` or `localhost`); the browser encodes 16 kHz mono
-  WAV in memory (30 s enrollment-sample limit, 60 s question limit). Voice
-  login/enrollment still need the ECAPA-TDNN artifacts, `/ask` transcription
-  needs the faster-whisper model, and TTS playback needs edge-tts network
-  access. `/audio/{filename}` is currently served without authentication.
+- **Audio assurance:** add liveness/replay detection and challenge phrases, and
+  deliver TTS audio through authenticated, signed links.
+- **Streaming voice experience:** sentence-level streaming TTS and incremental
+  audio delivery for lower time-to-first-audio.
+- **Production data & scale:** migrate operational data to PostgreSQL with
+  versioned migrations and backups, and add Redis for shared sessions, caching,
+  and rate limiting.
+- **Higher-assurance access & content safety:** add WebAuthn/passkeys, PII
+  redaction in logs, and a semantic/classifier prompt-injection guard.
+- **Evaluation depth:** expand beyond the 42-case golden set with human-labeled
+  relevance and faithfulness data, anonymized production traffic, and
+  per-intent slices.
